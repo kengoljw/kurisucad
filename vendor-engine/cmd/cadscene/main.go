@@ -11,6 +11,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -139,6 +140,9 @@ func cmdScene(args []string) {
 		fail(exitBadArgs, "缺少 --out", "")
 	}
 
+	if err := checkHeaderVersion(input); err != nil {
+		fail(exitUnsupported, "不支持这个文件类型或版本", err.Error())
+	}
 	doc, classes, err := parseFile(input)
 	if err != nil {
 		fail(exitParseFailed, "解析失败", err.Error())
@@ -202,6 +206,9 @@ func cmdRender(args []string) {
 		fail(exitBadArgs, "缺少 --out", "")
 	}
 
+	if err := checkHeaderVersion(input); err != nil {
+		fail(exitUnsupported, "不支持这个文件类型或版本", err.Error())
+	}
 	doc, _, err := parseFile(input)
 	if err != nil {
 		fail(exitParseFailed, "解析失败", err.Error())
@@ -277,6 +284,59 @@ func writeSheets(out string, render func() ([]cad.SheetResult, error)) error {
 		if err := os.WriteFile(p, r.Data, 0644); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// supportedMagics 是 go-cad 引擎能解码的 DWG 版本魔数。
+// 注意：AutoCAD 2018 引入 AC1032 后，2019–2027+ 的存盘仍沿用 AC1032，
+// 因此 AC1032 实际覆盖 2018 年及以后的所有 AutoCAD 版本。
+var supportedMagics = map[string]bool{
+	"AC1004": true, "AC1006": true, "AC1009": true, "AC1012": true,
+	"AC1014": true, "AC1015": true, "AC1018": true, "AC1021": true,
+	"AC1024": true, "AC1027": true, "AC1032": true,
+}
+
+// checkHeaderVersion 提前检查文件头版本：已知范围之外（例如未来新格式
+// AC1033+）直接返回明确的不支持原因，避免被当成「加密或损坏」。
+func checkHeaderVersion(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil // 读取失败交给解析阶段报错
+	}
+	defer f.Close()
+	buf := make([]byte, 65536)
+	n, _ := f.Read(buf)
+	buf = buf[:n]
+	if len(buf) == 0 {
+		return nil
+	}
+	ext := strings.ToLower(filepath.Ext(path))
+	check := func(ver string) error {
+		ver = strings.TrimSpace(ver)
+		if len(ver) < 6 || !strings.HasPrefix(ver, "AC10") {
+			return nil
+		}
+		ver = ver[:6]
+		if supportedMagics[ver] {
+			return nil
+		}
+		return fmt.Errorf("DWG/DXF 版本 %s 高于当前支持的最高格式 AC1032（AutoCAD 2018 起沿用同一格式，覆盖 2018–2027+）；请另存为 AutoCAD 2018 或更低版本", ver)
+	}
+	if ext == ".dxf" || ext == ".dxfb" {
+		if idx := bytes.Index(buf, []byte("$ACADVER")); idx >= 0 {
+			rest := buf[idx+len("$ACADVER"):]
+			lines := bytes.SplitN(rest, []byte("\n"), 4)
+			for _, ln := range lines[1:] {
+				if v := strings.TrimSpace(string(ln)); len(v) >= 6 && strings.HasPrefix(v, "AC10") {
+					return check(v)
+				}
+			}
+		}
+		return nil
+	}
+	if len(buf) >= 6 && strings.HasPrefix(string(buf[:4]), "AC10") {
+		return check(string(buf[:6]))
 	}
 	return nil
 }

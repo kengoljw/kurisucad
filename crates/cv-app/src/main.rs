@@ -1075,7 +1075,12 @@ impl eframe::App for CadviewApp {
                                 .striped(true)
                                 .show(ui, |ui| {
                                     ui.label("版本");
-                                    ui.label(&scene.meta.dwg);
+                                    let vlabel = dwg_version_label(&scene.meta.dwg);
+                                    ui.label(if vlabel.is_empty() {
+                                        scene.meta.dwg.clone()
+                                    } else {
+                                        format!("{} · {}", scene.meta.dwg, vlabel)
+                                    });
                                     ui.end_row();
                                     ui.label("单位");
                                     ui.label(&scene.meta.units);
@@ -1555,6 +1560,7 @@ impl eframe::App for CadviewApp {
                             ui.label(format!("{} @ {}", info.engine, info.commit));
                             ui.label(format!("场景协议 schema {}", info.schema));
                             ui.label(format!("支持版本：{}", info.versions.join(" ")));
+                            ui.label("AC1032 自 AutoCAD 2018 起沿用，覆盖 2018–2027+");
                         }
                         Some(Err(e)) => {
                             ui.colored_label(ui.visuals().error_fg_color, format!("引擎自检失败：{e}"));
@@ -1596,6 +1602,25 @@ impl CadviewApp {
                 .unwrap_or([255, 255, 255])
         });
         adapt_color(rgb, self.dark)
+    }
+}
+
+/// DWG 文件头版本 → 对应 AutoCAD 年份说明。
+/// AutoCAD 2018 引入 AC1032 后未再换格式，2019–2027+ 的存盘同为 AC1032。
+fn dwg_version_label(v: &str) -> &'static str {
+    match v {
+        "AC1004" => "R9",
+        "AC1006" => "R10",
+        "AC1009" => "R11/R12",
+        "AC1012" => "R13",
+        "AC1014" => "R14",
+        "AC1015" => "2000",
+        "AC1018" => "2004",
+        "AC1021" => "2007",
+        "AC1024" => "2010",
+        "AC1027" => "2013",
+        "AC1032" => "2018 起（2018–2027+ 同格式）",
+        _ => "",
     }
 }
 
