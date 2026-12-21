@@ -729,6 +729,7 @@ dependencies = [
  "cv-scene",
  "cv-search",
  "eframe",
+ "image",
  "lyon_path",
  "lyon_tessellation",
  "rfd",

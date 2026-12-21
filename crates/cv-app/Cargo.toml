@@ -16,6 +16,7 @@ cv-render = { path = "../cv-render" }
 cv-measure = { path = "../cv-measure" }
 cv-search = { path = "../cv-search" }
 rfd = "0.18"
+image = { version = "0.25", default-features = false, features = ["png"] }
 lyon_path = "1.0.19"
 lyon_tessellation = "1.0.23"
 

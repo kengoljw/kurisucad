@@ -53,13 +53,17 @@ fn main() -> eframe::Result<()> {
 
     let rt = runtime::Runtime::init();
     let cfg = rt.load_config();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(APP_NAME)
+        .with_inner_size([cfg.width, cfg.height])
+        .with_min_inner_size([640.0, 480.0])
+        // 标题栏自绘（栗色），窗口边框由 titlebar 模块接管（与 kurisuPDF 一致）
+        .with_decorations(false);
+    if let Some(icon) = app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(APP_NAME)
-            .with_inner_size([cfg.width, cfg.height])
-            .with_min_inner_size([640.0, 480.0])
-            // 标题栏自绘（栗色），窗口边框由 titlebar 模块接管（与 kurisuPDF 一致）
-            .with_decorations(false),
+        viewport,
         // 强制 glow（OpenGL）后端：T450 的 Broadwell 核显无 DX12/Vulkan 驱动，
         // wgpu 后端不可靠；glow 走 OpenGL，Intel 老驱动兼容性最好。
         renderer: eframe::Renderer::Glow,
@@ -109,6 +113,31 @@ fn setup_cjk_font(ctx: &egui::Context) {
     }
 }
 
+/// 应用图标（与 kurisuPDF 同一设计语言：渐变圆角方块 + 白色粗体等宽字母）。
+fn app_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory(include_bytes!("../../../assets/icon.png"))
+        .ok()?
+        .to_rgba8();
+    let (w, h) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width: w,
+        height: h,
+    })
+}
+
+fn load_icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(include_bytes!("../../../assets/icon.png"))
+        .ok()?
+        .to_rgba8();
+    let (w, h) = img.dimensions();
+    let color = egui::ColorImage::from_rgba_unmultiplied(
+        [w as usize, h as usize],
+        &img.into_raw(),
+    );
+    Some(ctx.load_texture("app_icon", color, egui::TextureOptions::LINEAR))
+}
+
 struct LoadResult {
     path: PathBuf,
     res: Result<(Scene, flatten::FlatScene), String>,
@@ -145,6 +174,7 @@ struct CadviewApp {
     last_size_save: std::time::Instant,
     about_open: bool,
     engine_info: Option<Result<cv_engine::EngineInfo, String>>,
+    icon_tex: Option<egui::TextureHandle>,
 
     error: Option<String>,
     status: String,
@@ -197,6 +227,7 @@ impl CadviewApp {
             last_size_save: std::time::Instant::now(),
             about_open: false,
             engine_info: None,
+            icon_tex: None,
             error: None,
             status: String::from("就绪"),
             show_layers: cfg.show_layers,
@@ -395,6 +426,10 @@ impl CadviewApp {
 
     /// 自绘标题栏（与 kurisuPDF 一致）：图标 + 应用名 + 拖拽 + 最小化/最大化/关闭。
     fn title_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.icon_tex.is_none() {
+            self.icon_tex = load_icon_texture(ctx);
+        }
+        let icon_tex = self.icon_tex.clone();
         let h = 30.0;
         egui::Panel::top("titlebar")
             .frame(
@@ -415,7 +450,16 @@ impl CadviewApp {
                     egui::pos2(bar.left() + 12.0, bar.top() + h * 0.5),
                     egui::vec2(16.0, 16.0),
                 );
-                icons::paint(ui.painter(), icon_rect, "file", accent);
+                if let Some(tex) = &icon_tex {
+                    ui.painter().image(
+                        tex.id(),
+                        icon_rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                } else {
+                    icons::paint(ui.painter(), icon_rect, "file", accent);
+                }
                 let title = match &self.file {
                     Some(f) => format!(
                         "{}  —  {}",
