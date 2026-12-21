@@ -1,0 +1,265 @@
+//! cv-cli：无界面验证 CLI，出 JSON 报告（回归门禁用，DEV-DESIGN §3 F1）。
+//!
+//! 用法：`cv-cli verify <file.dwg> ...` —— 逐个调侧车 `gocad.exe scene`，
+//! 用 cv-scene 解析结果并分类：
+//!   - ok          解析成功且实体数 > 0
+//!   - empty_silent 侧车退出 0 但实体数 == 0（防静默空图，必须判失败）
+//!   - empty       侧车退出 5（空图）
+//!   - parse_failed / unsupported / timeout / engine_missing / not_found / error
+
+use clap::{Parser, Subcommand};
+use cv_engine::{ErrorKind, RenderOptions};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[derive(Parser)]
+#[command(name = "cv-cli", version, about = "cadview 无界面验证 CLI")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// 批量验证图纸，输出 JSON 报告。
+    Verify {
+        /// 图纸文件路径（DWG/DXF）。
+        #[arg(required = true)]
+        files: Vec<String>,
+        /// 单文件解析超时（秒），默认 120。
+        #[arg(long, default_value_t = 120)]
+        timeout: u64,
+        /// 报告写到文件（同时仍打印到 stdout）。
+        #[arg(long)]
+        out: Option<String>,
+    },
+    /// 侧车自检：打印 version 与锁定清单校验结果。
+    Doctor,
+    /// 调用侧车导出 PNG/SVG/PDF。
+    Render {
+        input: String,
+        out: String,
+        #[arg(long)]
+        width: Option<u32>,
+        #[arg(long)]
+        sheets: bool,
+        #[arg(long, default_value_t = 120)]
+        timeout: u64,
+    },
+}
+
+fn sidecar() -> Result<PathBuf, String> {
+    cv_engine::locate_sidecar().ok_or_else(|| {
+        "找不到侧车 gocad.exe（请放在主程序同目录，或设置环境变量 CADVIEW_GOCAD）".to_string()
+    })
+}
+
+fn main() {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Verify {
+            files,
+            timeout,
+            out,
+        } => {
+            let report = verify(&files, Duration::from_secs(timeout));
+            let text = serde_json::to_string_pretty(&report).unwrap_or_default();
+            if let Some(path) = out {
+                if let Err(e) = std::fs::write(&path, &text) {
+                    eprintln!("写报告失败：{e}");
+                }
+            }
+            println!("{text}");
+            let all_ok = report
+                .get("ok")
+                .and_then(|v| v.as_u64())
+                .zip(report.get("total").and_then(|v| v.as_u64()))
+                .map(|(ok, total)| ok == total)
+                .unwrap_or(false);
+            if !all_ok {
+                std::process::exit(1);
+            }
+        }
+        Command::Doctor => {
+            let exe = match sidecar() {
+                Ok(p) => p,
+                Err(msg) => {
+                    println!("{}", json!({"ok": false, "error": msg}));
+                    std::process::exit(1);
+                }
+            };
+            match cv_engine::run_version(&exe) {
+                Ok(info) => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "sidecar": exe.to_string_lossy(),
+                        "info": info,
+                    }))
+                    .unwrap_or_default()
+                ),
+                Err(e) => {
+                    println!(
+                        "{}",
+                        json!({"ok": false, "sidecar": exe.to_string_lossy(), "error": e.to_string()})
+                    );
+                    std::process::exit(1);
+                }
+            }
+        }
+        Command::Render {
+            input,
+            out,
+            width,
+            sheets,
+            timeout,
+        } => {
+            let exe = match sidecar() {
+                Ok(p) => p,
+                Err(msg) => {
+                    eprintln!("{msg}");
+                    std::process::exit(1);
+                }
+            };
+            let opts = RenderOptions { width, sheets };
+            let start = Instant::now();
+            match cv_engine::run_render(
+                &exe,
+                Path::new(&input),
+                Path::new(&out),
+                &opts,
+                Duration::from_secs(timeout),
+            ) {
+                Ok(()) => {
+                    println!(
+                        "{}",
+                        json!({"ok": true, "out": out, "elapsed_ms": start.elapsed().as_millis() as u64})
+                    );
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+}
+
+fn verify(files: &[String], timeout: Duration) -> Value {
+    let exe = match sidecar() {
+        Ok(p) => p,
+        Err(msg) => {
+            return json!({
+                "total": files.len(),
+                "ok": 0,
+                "failed": files.len(),
+                "error": msg,
+                "results": [],
+            });
+        }
+    };
+
+    let tmp = std::env::temp_dir().join(format!("cadview-verify-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp);
+
+    let mut results: Vec<Value> = Vec::with_capacity(files.len());
+    let mut ok = 0usize;
+
+    for (i, file) in files.iter().enumerate() {
+        let path = Path::new(file);
+        let display = file.clone();
+
+        if !path.is_file() {
+            results.push(json!({
+                "file": display,
+                "status": "not_found",
+                "message": "文件不存在",
+            }));
+            continue;
+        }
+
+        let scene_path = tmp.join(format!("scene-{i}.ndjson"));
+        let _ = std::fs::remove_file(&scene_path);
+        let started = Instant::now();
+
+        let row = match cv_engine::run_scene(&exe, path, &scene_path, timeout) {
+            Ok(()) => {
+                let elapsed = started.elapsed().as_millis() as u64;
+                match std::fs::read_to_string(&scene_path) {
+                    Ok(text) => match cv_scene::parse_scene(&text) {
+                        Ok(scene) => {
+                            let entities = scene.stats.entities.max(scene.entities.len() as u64);
+                            if entities == 0 {
+                                // 防静默空图：退出 0 但 0 实体也必须判失败。
+                                json!({
+                                    "file": display,
+                                    "status": "empty_silent",
+                                    "message": "解析成功但 0 实体（静默空图）",
+                                    "elapsed_ms": elapsed,
+                                    "entities": 0,
+                                })
+                            } else {
+                                ok += 1;
+                                json!({
+                                    "file": display,
+                                    "status": "ok",
+                                    "elapsed_ms": elapsed,
+                                    "dwg": scene.meta.dwg,
+                                    "units": scene.meta.units,
+                                    "entities": entities,
+                                    "texts": scene.stats.texts,
+                                    "layers": scene.layers.len(),
+                                    "sheets": scene.sheets.len(),
+                                    "by_kind": scene.stats.by_kind,
+                                })
+                            }
+                        }
+                        Err(e) => json!({
+                            "file": display,
+                            "status": "scene_invalid",
+                            "message": e.to_string(),
+                            "elapsed_ms": elapsed,
+                        }),
+                    },
+                    Err(e) => json!({
+                        "file": display,
+                        "status": "scene_missing",
+                        "message": e.to_string(),
+                        "elapsed_ms": elapsed,
+                    }),
+                }
+            }
+            Err(e) => {
+                let elapsed = started.elapsed().as_millis() as u64;
+                let status = match e.kind {
+                    ErrorKind::Missing => "engine_missing",
+                    ErrorKind::Timeout => "timeout",
+                    ErrorKind::ParseFailed => "parse_failed",
+                    ErrorKind::Unsupported => "unsupported",
+                    ErrorKind::Empty => "empty",
+                    ErrorKind::WriteFailed => "write_failed",
+                    ErrorKind::BadArgs => "bad_args",
+                    ErrorKind::Io => "error",
+                };
+                json!({
+                    "file": display,
+                    "status": status,
+                    "message": e.message,
+                    "detail": e.detail,
+                    "elapsed_ms": elapsed,
+                })
+            }
+        };
+        results.push(row);
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+    let total = files.len();
+    json!({
+        "total": total,
+        "ok": ok,
+        "failed": total - ok,
+        "results": results,
+    })
+}

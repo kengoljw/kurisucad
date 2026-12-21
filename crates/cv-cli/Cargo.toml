@@ -1,0 +1,16 @@
+[package]
+name = "cv-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cv-cli"
+path = "src/main.rs"
+
+[dependencies]
+cv-core = { path = "../cv-core" }
+cv-scene = { path = "../cv-scene" }
+cv-engine = { path = "../cv-engine" }
+clap.workspace = true
+serde_json.workspace = true

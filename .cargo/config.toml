@@ -1,0 +1,11 @@
+# 绿色版 CAD 看图软件 —— 构建配置
+#
+# 兼容性基线：目标机含 ThinkPad T450（Broadwell，2015，核显 HD Graphics 5500）。
+# 因此：
+#   1. 静态 CRT（+crt-static），产物不依赖 VC++ Redistributable，老机免装运行库。
+#   2. 不指定 target-cpu=native，保持 MSVC target 默认的 SSE2 baseline。
+#      切勿在构建机上加 RUSTFLAGS="-C target-cpu=native"：那会引入构建机特有的
+#      指令（AVX2/AVX-512），在 T450 等老机上直接崩溃。
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,34 @@
+[package]
+name = "cv-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cadview"
+path = "src/main.rs"
+
+[dependencies]
+cv-core = { path = "../cv-core" }
+cv-scene = { path = "../cv-scene" }
+cv-engine = { path = "../cv-engine" }
+cv-render = { path = "../cv-render" }
+cv-measure = { path = "../cv-measure" }
+cv-search = { path = "../cv-search" }
+rfd = "0.18"
+lyon_path = "1.0.19"
+lyon_tessellation = "1.0.23"
+
+# 兼容性基线：目标机含 ThinkPad T450（Broadwell 核显 HD 5500，无 DX12/Vulkan 驱动）。
+# eframe 默认后端是 wgpu（走 DX12/Vulkan/GLES，无 DX11），在 T450 上风险高。
+# 故显式选用 glow（OpenGL）后端：T450 的 Intel 驱动支持 OpenGL 4.3，
+# egui_glow 走最基本的 OpenGL 调用，老驱动兼容性最好。
+# 关闭 default-features 以去掉默认的 wgpu。
+eframe = { version = "0.38.1", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "links",
+    "system_fonts",
+    "glow",
+] }

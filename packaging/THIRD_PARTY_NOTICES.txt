@@ -1,0 +1,27 @@
+cadview 第三方组件声明
+======================
+
+1. go-cad（unitedrhino/go-cad）
+   - 用途：DWG/DXF 解析与渲染引擎（打包为 gocad.exe 侧车）
+   - 版本：commit 37ad047（2026-12-03）
+   - 许可：Apache License 2.0（全文见 LICENSES/Apache-2.0-go-cad.txt）
+   - 仓库：https://github.com/unitedrhino/go-cad
+
+2. Rust 依赖（均为 MIT / Apache-2.0 等宽松许可）
+   - eframe / egui / egui_glow / epaint（MIT OR Apache-2.0）
+   - glow（MIT OR Apache-2.0）
+   - glutin / winit（Apache-2.0 OR MIT）
+   - rfd（MIT）
+   - serde / serde_json（MIT OR Apache-2.0）
+   - clap（MIT OR Apache-2.0）
+   - tracing（MIT）
+
+3. 图标
+   - 界面矢量图标路径取自 Tabler Icons（MIT）、Lucide（ISC）、Phosphor Icons（MIT），
+     许可全文见 LICENSES\ 目录。
+
+4. 字体
+   - 不内嵌任何字体；运行时读取 Windows 系统自带中文字体
+     （msyh / simhei / simsun）用于文字显示。
+
+完整许可证文本见 LICENSES\ 目录。

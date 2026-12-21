@@ -1,0 +1,10 @@
+[package]
+name = "cv-scene"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cv-core = { path = "../cv-core" }
+serde.workspace = true
+serde_json.workspace = true
