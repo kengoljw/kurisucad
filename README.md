@@ -1,132 +1,128 @@
-# cadview（kurisucad）开发环境
+<p align="center">
+  <img src="docs/img/icon.png" alt="kurisucad 图标" height="108">
+</p>
 
-绿色版 CAD 看图软件：Rust 主程序 + go-cad 侧车。上游文档见 `Y:\hermes\data\work\deliverables\cad-viewer-green-20261217\`。
+<h1 align="center">kurisucad</h1>
 
-## 环境（已就绪）
+<p align="center"><strong>图纸打开就看，尺寸量得准，绿色一个文件夹带走。</strong></p>
 
-| 组件 | 版本 | 说明 |
-| --- | --- | --- |
-| Rust | rustc 1.99.1 stable-x86_64-pc-windows-msvc | 文档写 1.96.0，本机已更新 |
-| Go | go1.27.3 windows/amd64 | 编侧车 |
-| Git | 2.43.0 | — |
-| 网络 | GitHub 可达 | go-cad HEAD = `37ad047`，与文档锁定 commit 一致 |
+<p align="center">
+  <a href="https://github.com/kengoljw/kurisucad/releases/latest"><img src="https://img.shields.io/github/v/release/kengoljw/kurisucad?label=stable" alt="stable release"></a>
+  <a href="https://github.com/kengoljw/kurisucad/stargazers"><img src="https://img.shields.io/github/stars/kengoljw/kurisucad?style=flat&amp;label=Stars" alt="GitHub Stars"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/kengoljw/kurisucad/releases/latest"><img src="https://img.shields.io/badge/Windows-10%2F11%20x64-blue" alt="Windows 10/11 x64"></a>
+  <a href="https://github.com/kengoljw/kurisucad/releases/latest"><img src="https://img.shields.io/badge/%E7%BB%BF%E8%89%B2%E7%89%88-%E5%85%8D%E5%AE%89%E8%A3%85-brightgreen" alt="绿色版，免安装"></a>
+</p>
 
-## 目标机兼容性（含 ThinkPad T450）
+甲方发来一张 DWG，你只想先看看它长什么样：不用装 AutoCAD，不用登录账号，也不用把图纸传到谁的云上。
 
-最终软件需在 T450（2015，Broadwell 平台，核显 Intel HD Graphics 5500）上可用。
+kurisucad 把这件事做成一个绿色文件夹。解压，双击 `cadview.exe`，图纸就开了：模型空间里的线、弧、多段线、文字、块引用、实心填充按图层颜色画出来；滚轮以光标为中心缩放，左键拖个框直接放大到那块；关掉某个图层，那一层的实体立刻消失；拿不准的距离，点两下鼠标，端点自动吸附，旁边显示距离、ΔX、ΔY 和角度。
 
-**硬件事实**
-- CPU：Broadwell-U（i5-5200U/5300U、i7-5600U），支持 SSE4.2/AVX2/FMA，不支持 AVX-512。
-- 核显：HD 5500 —— **无 DX12 驱动、无 Vulkan 驱动**，仅支持 DX11.2 与 OpenGL 4.3。
+<p align="center">
+  <a href="docs/img/plan-light.png"><img src="docs/img/plan-light.png" width="900" alt="在 KURISUcad 里打开一张 DWG 图纸"></a>
+</p>
 
-**已落实的兼容配置（已编译验证）**
-| 项 | 决策 | 验证 |
-| --- | --- | --- |
-| 渲染后端 | eframe 用 `glow`（OpenGL），弃用默认 `wgpu` | wgpu-hal 30 仅 dx12/vulkan/gles，无 dx11；T450 核显跑不了。glow 走 OpenGL 4.3，最稳。`cargo tree` 确认 wgpu 不在依赖树 |
-| CRT | `+crt-static`（.cargo/config.toml） | cadview.exe 的 DLL 依赖无 msvcp/vcruntime/ucrtbase，仅系统 DLL + OPENGL32.dll，不依赖 VC Redist |
-| CPU 指令集 | 默认 SSE2 baseline，不加 `target-cpu=native` | 默认 MSVC target 即 SSE2，T450 兼容；绝不在构建机开 native（会引入 AVX2/AVX-512 崩老机） |
-| 侧车 | `CGO_ENABLED=0` 纯静态 | gocad.exe 仅依赖 kernel32.dll |
-| 运行时 | egui 而非 Tauri | 不依赖 WebView2（老机可能没装） |
+<p align="center"><sub>浅栗色主题：左侧图层、中央模型空间、右侧图纸信息；尺寸线、填充、块引用和文字按图层颜色显示。</sub></p>
 
-**T450 实测配置（用户 2026-12-20 确认）**
-- 操作系统：**Windows 10（64 位）** —— 满足向下工具链要求，现有两个 exe 可直接运行。
-- 内存：**8 GB** —— 文档口径「10 MB 图纸峰值 ≤600 MB」留有充分余量。
+## 打开就能看
 
-**工具链系统要求（已核对）**
-- Rust 1.78+ 的 `windows-msvc` target 最低支持 Win10：产物 import `api-ms-win-core-synch-l1-2-0`（WaitOnAddress 等 Win8+ API set），Win7 无法加载。
-- Go 1.23+ 要求 Win10（Go 1.22 是最后支持 Win7/8/8.1 的版本）；本机 Go 1.27 远高于此。
-- 结论：两个 exe 的底线都是 Win10 64 位；T450 正好满足。
+DWG R9–R2018（AC1004–AC1032）和 DXF（ASCII / 二进制）都能直接打开。解析交给随包的 `gocad.exe` 侧车，界面用 Rust + egui 写，渲染走 OpenGL（glow 后端），不依赖 WebView2，也不依赖 VC 运行库。
 
-**屏幕注意（P5 验收关注）**
-- T450 常见 1366×768 / 1600×900；图层面板 + 信息面板 + 画布需窄屏可用布局。
+加载时一次把块引用、块属性、文字都展开成世界坐标：之后每帧只做投影和剔除，大坐标（测量坐标 x≈3.5e6 那种）先减锚点在 f64 里算完再转 f32，不会抖。圆、椭圆、带凸度的多段线按约 64 段离散；线型统一细线，亮背景上过亮的颜色自动压暗，深色主题下黑线转浅栗白。
 
-## 目录结构
+## 量出来的数，是算出来的
 
-```
-kurisucad/
-├─ Cargo.toml            # workspace（9 个 Rust crate）
-├─ engine.json           # 锁定的侧车版本（commit/schema）
-├─ gocad.exe             # 侧车（go build 产物，不入库）
-├─ vendor-engine/        # go-cad 子树 @ 37ad047 + cmd/cadscene
-└─ crates/
-   ├─ cv-core    # 数据模型与几何
-   ├─ cv-scene   # NDJSON 解析与 schema 校验
-   ├─ cv-engine  # 侧车定位/退出码映射/engine.json 校验
-   ├─ cv-render  # 视口/LOD/三角化
-   ├─ cv-measure # 距离/面积/吸附
-   ├─ cv-search  # 文本索引
-   ├─ cv-export  # PNG/SVG/PDF 导出
-   ├─ cv-app     # egui 应用（glow 后端，含 cadview 主程序）
-   └─ cv-cli     # 无界面验证 CLI（回归门禁）
-```
+距离测量（`M`）点两下：距离、ΔX、ΔY、角度一起给，光标在端点 10 像素内自动吸附并画出方框标记，第一点和光标之间有虚线橡皮筋。面积/周长测量逐点点出多边形，实时显示周长和面积，右键退掉上一点。
 
-## 常用命令
+状态栏一直显示光标的世界坐标、视图中心和缩放比例，量完不用再切窗口。
+
+## 图层、查找、导出
+
+左侧图层面板勾选开关图层，也可以「全部开 / 全部关」；双击图层名独显该层，再双击恢复。右侧信息面板列出版本、单位、实体总数、按类型统计（含未绘制的 `skipped_*` 类型，方便判断还原度）和图框清单。
+
+工具栏查找框输入文字，命中文字高亮并显示 `n/m`，上一个/下一个跳到对应位置。导出走侧车：整图 PNG / SVG / PDF，以及按图框切成多页并带书签的「拆图 PDF」。
+
+## 绿色版，一个文件夹
+
+发布包只有两个可执行文件：`cadview.exe`（约 5.5 MB）和 `gocad.exe`（约 5.3 MB），zip 约 4.8 MB，解压后约 10.8 MB。
+
+- 不写注册表，不要管理员，不联网，不做自动更新
+- 静态链接 C 运行库，目标机不用装 VC++ Redist
+- 只读 U 盘 / 只读目录也能跑：配置和日志自动改写到 `%TEMP%\cadview-<pid>`，退出清理
+- 正常情况用程序目录下 `data\`：`cadview.toml`（主题、面板开关、窗口尺寸）、`recent.txt`（最近 10 个文件）、`logs\cadview-YYYYMMDD.log`
+- 单实例命名管道 `\\.\pipe\cadview-<会话ID>`：再点一次图纸，文件交给已开的窗口，不弹第二个
+- 随包附带 `注册文件关联.bat` / `取消文件关联.bat`（只写当前用户 HKCU），不运行就不会动注册表
+
+## 深色也好看
+
+<p align="center">
+  <img src="docs/img/plan-dark.png" width="900" alt="深栗色主题下的同一张图纸">
+</p>
+
+浅栗色和深栗色两套主题沿用自 [kurisupdf](https://github.com/kengoljw/kurisupdf)：自绘标题栏 `KURISUcad — 文件名`、矢量图标工具栏、可调侧栏和状态栏，界面代码里不出现硬编码色值。
+
+## 引擎是 go-cad 侧车
+
+DWG/DXF 解码没有重写，用的是 Apache-2.0 的 [unitedrhino/go-cad](https://github.com/unitedrhino/go-cad)，锁定在 commit `37ad047`，源码以 `vendor-engine/` 形式随仓库，`cmd/cadscene` 是我们自己加的约 500 行 Go 输出场景 NDJSON。`engine.json` 记录锁定的 commit 和 schema，启动时校验，不匹配会在「关于」窗口和日志里报出来。
+
+侧车协议写死：参数直接 argv，路径只收绝对路径；stdout 只放数据，错误和日志走 stderr 一行一个 JSON；退出码 `0` 成功 / `2` 参数错 / `3` 不支持 / `4` 解析失败 / `5` 空图 / `6` 写盘失败；主进程默认 120 秒超时并杀进程树。
+
+铁律是**不许静默空图**：侧车退出 0 但实体数为 0 也算失败。`cv-cli verify` 把每张图分类成 `ok / empty_silent / empty / parse_failed / unsupported / timeout / engine_missing`，并输出 JSON 报告——内置 57 张 go-cad testdata 全部 `ok`，另外从工作目录收集的 21 个真实项目样本也全部解析成功（含 39 MB、17,627 实体的 DXF，约 5.6 秒），记录在 [`docs/P1-verify-20261221.json`](docs/P1-verify-20261221.json)。
+
+## 出了事，它会说在哪
+
+状态栏用中文说明：`这张图纸解析失败，可能加密或损坏`、`这张图纸没有可显示的实体`、`不支持这个文件类型或版本`。检测到类名以 `TCH` 开头的对象，状态栏显示黄色提示「含天正对象，请导 T3 或 DXF」。
+
+「关于」窗口（工具栏 `?`）显示应用版本、侧车自检结果（engine / commit / schema / 支持版本）、数据目录和许可。日志在 `data\logs\cadview-YYYYMMDD.log`，启动、解析成功/失败、导出、切主题、首帧耗时都会记一行——本机 debug 版首帧约 360 ms。
+
+## 支持什么，不支持什么
+
+| 格式 | 状态 |
+| --- | --- |
+| DWG R9–R2018（AC1004–AC1032） | 支持，模型空间 |
+| DXF ASCII / 二进制 | 支持，模型空间 |
+| 天正 TCH 私有对象 | 不解析，状态栏提示导 T3 或 DXF |
+| 加密或损坏图纸 | 给出明确失败文案，不显示空窗口 |
+| DWF / DGN / RVT / SKP | 不支持 |
+| STEP / STL / GLB 等三维 | v1 不做 |
+| 图纸空间 / 布局 | 暂未提供 |
+
+二维实体覆盖：`line / polyline（含凸度）/ arc / circle / ellipse / spline / point / text / mtext / insert / solid / hatch`（实心填充用 lyon 三角化上色，图案填充画边界）、`dimension`（优先展开匿名块）、`mline`、`leader`、`attrib`。仍会跳过的主要是无边界路径的图案填充、`ray / xline` 和未知动态类。
+
+## 快捷键
+
+| 操作 | 方式 |
+| --- | --- |
+| 打开 | `Ctrl+O` / 工具栏「打开」/ 拖入文件 / 命令行参数 |
+| 平移 | 中键拖动 / 空格+左键 / 方向键 |
+| 缩放 | 滚轮（以光标为中心） / `+` `-` / 左键拖拽框选 |
+| 适应全图 | 双击画布 / `F` / `Home` / 工具栏「适应窗口」 |
+| 测量距离 | `M` |
+| 取消测量 | `Esc` |
+| 查找 | `Ctrl+F` |
+
+## 下载
+
+前往 [Releases](https://github.com/kengoljw/kurisucad/releases/latest) 下载 `cadview-v0.2-win64.zip`，解压到任意目录，双击 `cadview.exe`。不需要安装；需要 Windows 10 / 11（64 位）。
+
+## 从源码构建
+
+需要 Rust（stable，MSVC 工具链）和 Go 1.25+：
 
 ```bash
-# Rust 构建 / 测试
-cargo build
-cargo test
+# 侧车（纯静态，只依赖 kernel32.dll）
+cd vendor-engine
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o ../gocad.exe ./cmd/cadscene/
 
-# 侧车构建（在 vendor-engine 内，纯静态，兼容老机）
-cd vendor-engine && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o ../gocad.exe ./cmd/cadscene/
+# 主程序（release，静态 CRT）
+cargo build --release -p cv-app --bin cadview
 
-# 运行主程序（glow/OpenGL 后端）
-./target/debug/cadview.exe <图纸.dwg|dxf>
-
-# 门禁 CLI
-./target/debug/cv-cli doctor                       # 侧车自检 + engine.json 校验
-./target/debug/cv-cli verify a.dwg b.dwg --out r.json   # 批量验证（非全过则退出码 1）
-./target/debug/cv-cli render in.dwg --out out.pdf [--width 2048] [--sheets]
-
-# 侧车协议
-gocad.exe version --json
-gocad.exe scene <input.dwg> --out <scene.ndjson>
-gocad.exe render <input.dwg> --out <file.png|svg|pdf> [--width 2048] [--sheets]
+# 一键打包到 dist\cadview-v0.2-win64.zip
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
-退出码：0 成功 / 2 参数错 / 3 不支持格式 / 4 解析失败 / 5 空图 / 6 写盘失败。
-错误走 stderr 一行 JSON。
+仓库结构：`crates/` 下 9 个 Rust crate（`cv-core` 数据模型、`cv-scene` NDJSON 解析、`cv-engine` 侧车调度、`cv-render` 几何离散、`cv-measure` 测量、`cv-search` 查找、`cv-export` 导出参数、`cv-app` 界面、`cv-cli` 无界面验证），`vendor-engine/` 是 go-cad 子树加 `cmd/cadscene`，`packaging/` 是使用说明、第三方声明和文件关联脚本。
 
-## 当前状态
+## 许可
 
-- [x] 侧车 `cmd/cadscene`：scene / render（PNG/SVG/PDF）全通；实体支持
-      line/polyline(含凸度)/arc/circle/ellipse/point/text/mtext/spline/insert/solid/hatch，
-      DIMENSION（匿名块）、MLINE、ATTRIB 一并输出；blockdef 输出块内实体供 Rust 展开；
-      meta 包围盒取 0.5%–99.5% 分位
-- [x] go-cad 内置 testdata 57 张 DWG 经 `cv-cli verify` 全部 ok（57/57）
-- [x] cv-engine：侧车定位、启动、120s 超时杀进程、退出码映射中文文案、engine.json 校验
-- [x] cv-cli：verify（防静默空图，非全过退出码 1）/ doctor / render
-- [x] cadview 主程序（egui 0.38 + glow）：打开/拖放/命令行、后台解析、绘制、
-      平移缩放、双击适应、图层面板、信息面板、测量（M）、查找（Ctrl+F）、导出 PNG/SVG/PDF
-- [x] 性能与测量：加载时一次展平（块/属性/文字转世界坐标，圆约 64 段），每帧只投影剔除；
-      测量支持端点吸附（10px 容差、吸附标记）、橡皮筋预览、距离/ΔX/ΔY/角度；状态栏显示光标坐标
-- [x] 界面与 kurisuPDF 统一：浅/深栗色主题（theme.rs，配置存 data/cadview.toml）、
-      矢量图标（icons.rs）、自绘标题栏 KURISUcad + 窗口按钮（titlebar.rs）、
-      图标工具栏、220px 可调侧栏、同风格状态栏
-- [x] T450 兼容基线：glow(OpenGL) 后端 + 静态 CRT（无 VC 运行时依赖）
-- [x] 打包脚本 `scripts/package.ps1`：产出 `dist/cadview-v0.2-win64.zip`
-      （zip ≈ 4.7 MB ≤ 20 MB；解压后 ≈ 10.6 MB ≤ 35 MB；含 LICENSES、声明、使用说明）
-- [x] Rust 9 个 crate 编译通过，单元测试全绿（17 项）
-- [ ] 用户 5 张真图 + 天正件验证未开始（验收单见交付目录 ACCEPTANCE-CHECKLIST.md）
-- [x] 天正对象检测（实体类名含 TCH）→ 状态栏黄色提示「含天正对象，请导 T3 或 DXF」
-- [x] 绿色运行时目录：data/logs/cadview-YYYYMMDD.log（本地时间）、cache/、tmp/；
-      只读目录自动降级 %TEMP%\cadview-<pid> 并在退出时清理
-- [ ] 图纸空间 / 布局、PDF 图纸查看（P4 二档）未做
-- [x] 配置落盘 data/cadview.toml（主题）与 data/recent.txt 最近文件（工具栏「最近」下拉，最多 10 条）
-- [x] 单实例命名管道 `\\.\pipe\cadview-<会话ID>`：二次启动把文件路径转交已开窗口后退出
-- [x] HATCH 实心填充用 lyon even-odd 三角化半透明绘制
-- [x] 导出拆图 PDF（`gocad.exe render --sheets`）；方向键平移、+/- 缩放、Home 适应
-- [x] 配置保存主题 + 图层面板/信息面板开关 + 窗口尺寸；打包附「注册文件关联.bat / 取消文件关联.bat」
-- [x] 关于窗口（工具栏 ? 图标）：版本、引擎自检（commit/schema/支持版本）、数据目录、许可
-- [x] 冷启动日志：首帧完成耗时写入 logs（debug 实测约 360 ms）
-- [x] 交互补齐：左键拖拽框选缩放；图层名双击独显；面积/周长测量（measure_area，逐点、右键退点）
-- [x] 侧车补全 LEADER（引线）折线输出；标题栏/任务栏显示当前文件名
-- [x] 外部真图语料验证：Y: 盘 CAD 项目样本 21/21 解析成功（含 39 MB DXF，5.6 s）；
-      报告见 docs/P1-verify-20261221.json
-
-## 下一步
-
-1. 用户真图语料（20 份，含 1 张天正件）跑 `cv-cli verify`，确认 ≥18/20 与防静默口径。
-2. 天正 TCH 私有对象检测 → 状态栏提示「含天正对象，请导 T3 或 DXF」。
-3. 绿色细节：data/cadview.toml、data/logs/、只读目录降级临时目录、单实例管道。
-4. P5：真机验收单 + 使用说明核对 + 发布 zip。
+本仓库代码以 [Apache-2.0](LICENSE) 发布。第三方组件：go-cad（Apache-2.0，`vendor-engine/LICENSE`）、Rust 依赖（MIT / Apache-2.0）、界面图标路径取自 Tabler Icons / Lucide / Phosphor Icons（许可全文在 `packaging/LICENSES/`）。完整声明见 [`packaging/THIRD_PARTY_NOTICES.txt`](packaging/THIRD_PARTY_NOTICES.txt)，使用说明见 [`packaging/使用说明.txt`](packaging/使用说明.txt)。
