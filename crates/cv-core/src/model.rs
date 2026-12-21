@@ -77,6 +77,13 @@ pub struct Stats {
     pub by_kind: BTreeMap<String, i64>,
     #[serde(default)]
     pub by_layer: BTreeMap<String, i64>,
+    /// CLASSES 段里识别到的天正/浩辰等第三方类名清单。
+    #[serde(default)]
+    pub tch_classes: Vec<String>,
+    #[serde(default)]
+    pub proxy_entities: i64,
+    #[serde(default)]
+    pub proxy_rendered: i64,
 }
 
 /// 图元几何。字段与侧车 `scene.ndjson` 的 entity 行一一对应。
@@ -150,6 +157,9 @@ pub struct Entity {
     pub handle: u64,
     /// 图层下标（scene.layers 的下标；越界视为 0）。
     pub layer: u16,
+    /// 实体真彩覆盖色（代理图形等可选携带）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
     pub kind: EntityKind,
 }
 

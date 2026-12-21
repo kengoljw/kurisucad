@@ -81,7 +81,7 @@ DWG/DXF 解码没有重写，用的是 Apache-2.0 的 [unitedrhino/go-cad](https
 | --- | --- |
 | DWG R9–R2018（AC1004–AC1032） | 支持，模型空间 |
 | DXF ASCII / 二进制 | 支持，模型空间 |
-| 天正 TCH 私有对象 | 不解析，状态栏提示导 T3 或 DXF |
+| 天正 TCH / 浩辰等第三方自定义对象 | 检测并提示；带代理图形时按只读预览显示，否则请导 T3 或 DXF（详见 [天正与浩辰支持说明](docs/tianzheng-haochen.md)） |
 | 加密或损坏图纸 | 给出明确失败文案，不显示空窗口 |
 | DWF / DGN / RVT / SKP | 不支持 |
 | STEP / STL / GLB 等三维 | v1 不做 |
@@ -100,6 +100,10 @@ DWG/DXF 解码没有重写，用的是 Apache-2.0 的 [unitedrhino/go-cad](https
 | 测量距离 | `M` |
 | 取消测量 | `Esc` |
 | 查找 | `Ctrl+F` |
+
+## 天正与浩辰
+
+普通 DWG/DXF（包括浩辰 CAD 保存的图）直接支持。天正对象（`TCH_*` / `TDb*`）和浩辰垂直产品的自定义对象是 ARX 私有对象：保存时带了**代理图形**（PROXYGRAPHICS）的，侧车会解码代理图形流按只读预览显示；没带的，状态栏会提示「含天正对象，请导 T3 或 DXF」。右侧信息面板会列出 DWG CLASSES 段里的第三方类名和代理对象数量，方便判断。导出 T3 的步骤与可借鉴的 MIT 社区实现见 [docs/tianzheng-haochen.md](docs/tianzheng-haochen.md)。
 
 ## 下载
 

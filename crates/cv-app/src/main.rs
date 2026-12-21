@@ -1092,7 +1092,33 @@ impl eframe::App for CadviewApp {
                                     ui.label("图框数");
                                     ui.label(scene.sheets.len().to_string());
                                     ui.end_row();
+                                    let tch = scene
+                                        .stats
+                                        .by_kind
+                                        .get("tch_entities")
+                                        .copied()
+                                        .unwrap_or(0);
+                                    if tch > 0 || scene.stats.proxy_entities > 0 {
+                                        ui.label("天正/代理");
+                                        ui.label(format!(
+                                            "{} 个{}",
+                                            tch.max(scene.stats.proxy_entities),
+                                            if scene.stats.proxy_rendered > 0 {
+                                                format!("（可显示 {}）", scene.stats.proxy_rendered)
+                                            } else {
+                                                String::new()
+                                            }
+                                        ));
+                                        ui.end_row();
+                                    }
                                 });
+                            if !scene.stats.tch_classes.is_empty() {
+                                ui.separator();
+                                ui.strong("第三方类名（CLASSES）");
+                                for c in &scene.stats.tch_classes {
+                                    ui.label(egui::RichText::new(c).size(12.0));
+                                }
+                            }
                             if !scene.stats.by_kind.is_empty() {
                                 ui.separator();
                                 ui.strong("按类型");
@@ -1289,12 +1315,14 @@ impl eframe::App for CadviewApp {
                     flat,
                     self.dark,
                     &|l| self.layer_visible(l),
-                    &|l| {
-                        scene
-                            .layers
-                            .get(l as usize)
-                            .map(|x| x.color)
-                            .unwrap_or([255, 255, 255])
+                    &|l, c| {
+                        c.unwrap_or_else(|| {
+                            scene
+                                .layers
+                                .get(l as usize)
+                                .map(|x| x.color)
+                                .unwrap_or([255, 255, 255])
+                        })
                     },
                 );
 
@@ -1303,7 +1331,7 @@ impl eframe::App for CadviewApp {
                     if !self.layer_visible(pl.layer) {
                         continue;
                     }
-                    let color = self.layer_color(scene, pl.layer);
+                    let color = self.layer_color(scene, pl.layer, pl.color);
                     let mut screen: Vec<Pos2> = Vec::with_capacity(pl.pts.len());
                     let mut min = Vec2::splat(f32::INFINITY);
                     let mut max = Vec2::splat(f32::NEG_INFINITY);
@@ -1341,7 +1369,7 @@ impl eframe::App for CadviewApp {
                     let s = view.world_to_screen(pt.at);
                     let p = center + Vec2::new(s[0], s[1]);
                     if rect.expand(8.0).contains(p) {
-                        let color = self.layer_color(scene, pt.layer);
+                        let color = self.layer_color(scene, pt.layer, pt.color);
                         clip_painter.line_segment(
                             [p - Vec2::new(4.0, 0.0), p + Vec2::new(4.0, 0.0)],
                             Stroke::new(1.0, color),
@@ -1358,7 +1386,7 @@ impl eframe::App for CadviewApp {
                     if !self.layer_visible(ft.layer) {
                         continue;
                     }
-                    let color = self.layer_color(scene, ft.layer);
+                    let color = self.layer_color(scene, ft.layer, ft.color);
                     draw_text(&clip_painter, center, &view, &ft.text, color);
                 }
 
@@ -1559,12 +1587,14 @@ impl CadviewApp {
             .unwrap_or(true)
     }
 
-    fn layer_color(&self, scene: &Scene, layer: u16) -> Color32 {
-        let rgb = scene
-            .layers
-            .get(layer as usize)
-            .map(|l| l.color)
-            .unwrap_or([255, 255, 255]);
+    fn layer_color(&self, scene: &Scene, layer: u16, color: Option<[u8; 3]>) -> Color32 {
+        let rgb = color.unwrap_or_else(|| {
+            scene
+                .layers
+                .get(layer as usize)
+                .map(|l| l.color)
+                .unwrap_or([255, 255, 255])
+        });
         adapt_color(rgb, self.dark)
     }
 }
@@ -1578,7 +1608,7 @@ fn draw_fills(
     flat: &flatten::FlatScene,
     dark: bool,
     visible: &dyn Fn(u16) -> bool,
-    rgb_of: &dyn Fn(u16) -> [u8; 3],
+    rgb_of: &dyn Fn(u16, Option<[u8; 3]>) -> [u8; 3],
 ) {
     use lyon_tessellation::{
         BuffersBuilder, FillOptions, FillTessellator, FillVertex, VertexBuffers,
@@ -1616,7 +1646,7 @@ fn draw_fills(
         if buffers.indices.is_empty() {
             continue;
         }
-        let c = adapt_color(rgb_of(fill.layer), dark);
+        let c = adapt_color(rgb_of(fill.layer, fill.color), dark);
         let col = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 110);
         let mut mesh = egui::Mesh::default();
         mesh.vertices.reserve(buffers.vertices.len());

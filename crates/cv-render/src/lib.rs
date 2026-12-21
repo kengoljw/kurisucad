@@ -356,6 +356,7 @@ mod tests {
         let e = Entity {
             handle: 1,
             layer: 0,
+            color: None,
             kind: EntityKind::Line {
                 p1: [0.0, 0.0],
                 p2: [1.0, 1.0],

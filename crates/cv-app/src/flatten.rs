@@ -9,24 +9,28 @@ use cv_render::Xform;
 /// 一条已展开到世界坐标的折线。
 pub struct FlatPolyline {
     pub layer: u16,
+    pub color: Option<[u8; 3]>,
     pub pts: Vec<[f64; 2]>,
 }
 
 /// 点实体。
 pub struct FlatPoint {
     pub layer: u16,
+    pub color: Option<[u8; 3]>,
     pub at: [f64; 2],
 }
 
 /// 文字实体（已应用块变换）。
 pub struct FlatText {
     pub layer: u16,
+    pub color: Option<[u8; 3]>,
     pub text: Text,
 }
 
 /// 实心填充：一组闭合边界环（世界坐标）。
 pub struct FlatFill {
     pub layer: u16,
+    pub color: Option<[u8; 3]>,
     pub loops: Vec<Vec<[f64; 2]>>,
 }
 
@@ -73,6 +77,7 @@ fn flatten_entity(
             out.snap.push(at);
             out.texts.push(FlatText {
                 layer: e.layer,
+                color: e.color,
                 text: t2,
             });
         }
@@ -92,6 +97,7 @@ fn flatten_entity(
             out.snap.push(at);
             out.texts.push(FlatText {
                 layer: e.layer,
+                color: e.color,
                 text: t2,
             });
         }
@@ -100,6 +106,7 @@ fn flatten_entity(
             out.snap.push(p);
             out.points.push(FlatPoint {
                 layer: e.layer,
+                color: e.color,
                 at: p,
             });
         }
@@ -141,6 +148,7 @@ fn flatten_entity(
                 }
                 out.fills.push(FlatFill {
                     layer: e.layer,
+                    color: e.color,
                     loops,
                 });
             }
@@ -156,6 +164,7 @@ fn flatten_entity(
                     out.snap.push(world[world.len() - 1]);
                     out.polylines.push(FlatPolyline {
                         layer: e.layer,
+                        color: e.color,
                         pts: world,
                     });
                 }
@@ -179,6 +188,7 @@ mod tests {
             vec![Entity {
                 handle: 1,
                 layer: 0,
+                color: None,
                 kind: EntityKind::Line {
                     p1: [0.0, 0.0],
                     p2: [10.0, 0.0],
@@ -189,6 +199,7 @@ mod tests {
         scene.entities.push(Entity {
             handle: 2,
             layer: 0,
+            color: None,
             kind: EntityKind::Insert {
                 block: "74".into(),
                 at: [100.0, 200.0],

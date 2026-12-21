@@ -139,7 +139,7 @@ func cmdScene(args []string) {
 		fail(exitBadArgs, "缺少 --out", "")
 	}
 
-	doc, err := parseFile(input)
+	doc, classes, err := parseFile(input)
 	if err != nil {
 		fail(exitParseFailed, "解析失败", err.Error())
 	}
@@ -153,7 +153,7 @@ func cmdScene(args []string) {
 	defer os.Remove(tmp)
 
 	w := &ndjsonWriter{f: f}
-	if err := writeScene(w, doc); err != nil {
+	if err := writeScene(w, doc, classes); err != nil {
 		f.Close()
 		fail(exitWriteFailed, "写场景失败", err.Error())
 	}
@@ -202,7 +202,7 @@ func cmdRender(args []string) {
 		fail(exitBadArgs, "缺少 --out", "")
 	}
 
-	doc, err := parseFile(input)
+	doc, _, err := parseFile(input)
 	if err != nil {
 		fail(exitParseFailed, "解析失败", err.Error())
 	}
@@ -281,19 +281,31 @@ func writeSheets(out string, render func() ([]cad.SheetResult, error)) error {
 	return nil
 }
 
-// parseFile 按扩展名分派解析器。
-func parseFile(path string) (*cad.Document, error) {
+// parseFile 按扩展名分派解析器，并尽量取回 CLASSES 段类名表（类码 → 类名）。
+func parseFile(path string) (*cad.Document, map[uint16]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".dxf", ".dxfb":
-		return cad.ParseDXF(data)
-	default:
-		return cad.Parse(data)
+	var doc *cad.Document
+	if ext == ".dxf" || ext == ".dxfb" {
+		doc, err = cad.ParseDXF(data)
+	} else {
+		doc, err = cad.Parse(data)
 	}
+	if err != nil {
+		return nil, nil, err
+	}
+	classes := map[uint16]string{}
+	if ext != ".dxf" && ext != ".dxfb" {
+		if m, e := doc.LoadDynamicTypes(data); e == nil {
+			classes = m
+		} else if m, e := doc.LoadR2000Classes(data); e == nil {
+			classes = m
+		}
+	}
+	return doc, classes, nil
 }
 
 // ndjsonWriter 逐行写 JSON 对象。
@@ -312,7 +324,7 @@ func (w *ndjsonWriter) line(v any) error {
 
 // writeScene 遍历文档写 scene.ndjson。顺序固定：meta → layer* → blockdef* →
 // entity* → sheet* → stats → end。
-func writeScene(w *ndjsonWriter, doc *cad.Document) error {
+func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) error {
 	extmin, extmax := extents(doc)
 
 	if err := w.line(map[string]any{
@@ -352,6 +364,23 @@ func writeScene(w *ndjsonWriter, doc *cad.Document) error {
 
 	// 块定义：块内几何以局部坐标输出，由 Rust 侧做 INSERT 展开。
 	v2, v3 := vertexIndex(doc)
+	var proxyCount, proxyRendered, tchCount int64
+	layerOf := func(ent any, layerIndex map[uint64]int) int {
+		if c, ok := ent.(entity.EntityCommon); ok {
+			if idx, ok := layerIndex[c.Common().Layer]; ok {
+				return idx
+			}
+		}
+		return 0
+	}
+	emitProxy := func(p *entity.EntProxyEntity, layer int) []map[string]any {
+		rows, chunks := proxyRows(p, layer, fmt.Sprintf("%X", p.Handle))
+		proxyCount++
+		if chunks > 0 {
+			proxyRendered++
+		}
+		return rows
+	}
 	blockHandles := make([]uint64, 0, len(doc.Blocks))
 	for handle := range doc.Blocks {
 		blockHandles = append(blockHandles, handle)
@@ -360,6 +389,13 @@ func writeScene(w *ndjsonWriter, doc *cad.Document) error {
 	for _, handle := range blockHandles {
 		rows := make([]map[string]any, 0, len(doc.Blocks[handle]))
 		for _, inner := range doc.Blocks[handle] {
+			if p, ok := inner.(*entity.EntProxyEntity); ok {
+				for _, pr := range emitProxy(p, layerOf(inner, layerIndex)) {
+					delete(pr, "type")
+					rows = append(rows, pr)
+				}
+				continue
+			}
 			if row := entityLine(inner, layerIndex, v2, v3, doc); row != nil {
 				delete(row, "type")
 				rows = append(rows, row)
@@ -377,13 +413,23 @@ func writeScene(w *ndjsonWriter, doc *cad.Document) error {
 
 	// 实体：逐个序列化。成功产出数据行的计 by_kind，否则计 skipped。
 	stats := map[string]int64{}
-	var proxyCount, tchCount int64
 	for _, ent := range doc.ModelSpace {
 		if isTchEntity(ent) {
 			tchCount++
 		}
-		if _, ok := ent.(*entity.EntProxyEntity); ok {
-			proxyCount++
+		if p, ok := ent.(*entity.EntProxyEntity); ok {
+			rows := emitProxy(p, layerOf(ent, layerIndex))
+			if len(rows) == 0 {
+				stats["proxy_empty"]++
+			} else {
+				stats["proxy"] += int64(len(rows))
+			}
+			for _, row := range rows {
+				if err := w.line(row); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		kind := entityKindName(ent)
 		row := entityLine(ent, layerIndex, v2, v3, doc)
@@ -401,9 +447,21 @@ func writeScene(w *ndjsonWriter, doc *cad.Document) error {
 	if proxyCount > 0 {
 		stats["proxy_entities"] = proxyCount
 	}
+	if proxyRendered > 0 {
+		stats["proxy_rendered"] = proxyRendered
+	}
 	if tchCount > 0 {
 		stats["tch_entities"] = tchCount
 	}
+	// CLASSES 段中的天正类名清单（TCH/TDb/TArch/AEC_ 前缀）。
+	tchClasses := make([]string, 0)
+	for _, name := range classes {
+		up := strings.ToUpper(strings.TrimSpace(name))
+		if strings.HasPrefix(up, "TCH") || strings.HasPrefix(up, "TDB") || strings.HasPrefix(up, "TARCH") || strings.HasPrefix(up, "AEC_") || strings.HasPrefix(up, "GCAD") || strings.HasPrefix(up, "GSTAR") {
+			tchClasses = append(tchClasses, name)
+		}
+	}
+	sort.Strings(tchClasses)
 
 	// 图框：go-cad DetectSheets 兜底返回「整图」单张。
 	for _, s := range cad.DetectSheets(doc) {
@@ -417,13 +475,17 @@ func writeScene(w *ndjsonWriter, doc *cad.Document) error {
 		}
 	}
 
-	if err := w.line(map[string]any{
+	statsRow := map[string]any{
 		"type":     "stats",
 		"entities": int64(len(doc.ModelSpace)),
 		"texts":    int64(len(doc.Texts())),
 		"by_kind":  stats,
 		"by_layer": layerCounts(doc),
-	}); err != nil {
+	}
+	if len(tchClasses) > 0 {
+		statsRow["tch_classes"] = tchClasses
+	}
+	if err := w.line(statsRow); err != nil {
 		return err
 	}
 	return w.line(map[string]any{"type": "end"})
@@ -683,6 +745,8 @@ func entityKindName(ent any) string {
 		return "insert"
 	case *entity.EntPolyline2d, *entity.EntPolyline3d:
 		return "polyline"
+	case *entity.EntProxyEntity:
+		return "proxy"
 	case *entity.EntVertex2d, *entity.EntVertex3d:
 		return "vertex"
 	case *entity.EntHatch:
@@ -713,7 +777,8 @@ func isTchEntity(ent any) bool {
 	b := c.Common()
 	isTchName := func(n string) bool {
 		u := strings.ToUpper(strings.TrimSpace(n))
-		return strings.HasPrefix(u, "TCH") || strings.HasPrefix(u, "天正")
+		return strings.HasPrefix(u, "TCH") || strings.HasPrefix(u, "TDB") ||
+			strings.HasPrefix(u, "TARCH") || strings.HasPrefix(u, "天正")
 	}
 	if isTchName(b.TypeName) {
 		return true

@@ -233,7 +233,26 @@ fn parse_entity(v: &Value) -> Result<Entity, String> {
         _ => return Err(format!("不支持的实体 kind：{kind}")),
     };
 
-    Ok(Entity { handle, layer, kind })
+    let color = v
+        .get("color")
+        .and_then(|c| c.as_array())
+        .and_then(|a| {
+            if a.len() >= 3 {
+                Some([
+                    a[0].as_u64()?.min(255) as u8,
+                    a[1].as_u64()?.min(255) as u8,
+                    a[2].as_u64()?.min(255) as u8,
+                ])
+            } else {
+                None
+            }
+        });
+    Ok(Entity {
+        handle,
+        layer,
+        color,
+        kind,
+    })
 }
 
 fn parse_text(v: &Value, layer: u16, handle: u64) -> Text {
@@ -306,6 +325,20 @@ mod tests {
         assert_eq!(s.meta.dwg, "AC1027");
         assert_eq!(s.entities.len(), 1);
         assert_eq!(s.entities[0].handle, 0x1A);
+    }
+
+    #[test]
+    fn parses_entity_color_override() {
+        let ndjson = r#"{"type":"meta","schema":1,"dwg":"AC1027","units":"mm","insunits":4,"extmin":[0,0],"extmax":[100,100]}
+{"type":"entity","kind":"line","layer":0,"handle":"1A","color":[255,0,0],"p1":[0,0],"p2":[10,10]}
+{"type":"stats","entities":1,"texts":0,"proxy_entities":2,"proxy_rendered":1,"tch_classes":["TCH_WALL"]}
+{"type":"end"}
+"#;
+        let s = parse_scene(ndjson).unwrap();
+        assert_eq!(s.entities[0].color, Some([255, 0, 0]));
+        assert_eq!(s.stats.proxy_entities, 2);
+        assert_eq!(s.stats.proxy_rendered, 1);
+        assert_eq!(s.stats.tch_classes, vec!["TCH_WALL".to_string()]);
     }
 
     #[test]

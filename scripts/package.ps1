@@ -36,6 +36,8 @@ Copy-Item (Join-Path $root "packaging\THIRD_PARTY_NOTICES.txt") $pkg
 Copy-Item (Join-Path $root "packaging\使用说明.txt") $pkg
 Copy-Item (Join-Path $root "packaging\注册文件关联.bat") $pkg
 Copy-Item (Join-Path $root "packaging\取消文件关联.bat") $pkg
+New-Item -ItemType Directory -Force (Join-Path $pkg "docs") | Out-Null
+Copy-Item (Join-Path $root "docs\tianzheng-haochen.md") (Join-Path $pkg "docs")
 
 $version = "v0.2"
 $zip = Join-Path $distRoot "cadview-$version-win64.zip"
