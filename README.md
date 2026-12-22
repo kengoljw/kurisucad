@@ -67,7 +67,7 @@ DWG/DXF 解码没有重写，用的是 Apache-2.0 的 [unitedrhino/go-cad](https
 
 侧车协议写死：参数直接 argv，路径只收绝对路径；stdout 只放数据，错误和日志走 stderr 一行一个 JSON；退出码 `0` 成功 / `2` 参数错 / `3` 不支持 / `4` 解析失败 / `5` 空图 / `6` 写盘失败；主进程默认 120 秒超时并杀进程树。
 
-铁律是**不许静默空图**：侧车退出 0 但实体数为 0 也算失败。`cv-cli verify` 把每张图分类成 `ok / empty_silent / empty / parse_failed / unsupported / timeout / engine_missing`，并输出 JSON 报告——内置 57 张 go-cad testdata 全部 `ok`，另外从工作目录收集的 21 个真实项目样本也全部解析成功（含 39 MB、17,627 实体的 DXF，约 5.6 秒），记录在 [`docs/P1-verify-20261221.json`](docs/P1-verify-20261221.json)。
+铁律是**不许静默空图**：侧车退出 0 但实体数为 0 也算失败。`cv-cli verify` 把每张图分类成 `ok / empty_silent / empty / parse_failed / unsupported / timeout / engine_missing`，并输出 JSON 报告——内置 57 张 go-cad testdata 全部 `ok`，另外从工作目录收集的 21 个真实项目样本也全部解析成功（含 39 MB、17,627 实体的 DXF，约 5.6 秒），记录在 [`docs/P1-verify-20261221.json`](docs/P1-verify-20261221.json)；从 GitHub 收集的 44 个社区样本（覆盖 AC1014–AC1032、CC0/公开教学图、含天正 CLASSES 类名的 DWG 与 T3 风格中文建筑 DXF）也全部解析成功，记录在 [`docs/community-samples-verify-20261222.json`](docs/community-samples-verify-20261222.json)。
 
 ## 出了事，它会说在哪
 

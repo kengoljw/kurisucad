@@ -44,3 +44,9 @@ ODA 规范第 29 章的图形分块流（直线/多段线/圆/圆弧/文字等�
 - [hwdemtv/tianzheng-dwg-parse](https://github.com/hwdemtv/tianzheng-dwg-parse)：
   基于 AutoCAD `accoreconsole` 转 DXF + ezdxf 的解析技能。
 - [rusiye/cad-to-t3](https://github.com/rusiye/cad-to-t3)：TCH 转 T3 的转换前后检查脚本。
+- [CHMOSE023/MiniCAD](https://github.com/CHMOSE023/MiniCAD)（MIT，193★）：C++ 实现，含较完整的
+  `TCH_*` 原生对象解码（`src/Import/Tch*.h`：墙/门窗/柱/楼梯/尺寸/表格/符号/给排水/暖通等）
+  以及代理图形解码（`src/Import/ProxyGraphics.h`），可作为后续移植的主要参考。
+- [XiaoGuai23/cad-operations-skill](https://github.com/XiaoGuai23/cad-operations-skill)：
+  其 `hvac/tianzheng_proxy.py` 是 `ACAD_PROXY_ENTITY` 私有位流分析与重建的 Python 参考（针对 PROXYGRAPHICS=0）。
+- 本次收集到的真实样本（Yzm889/TianZheng-ai-plugin 的验收 DWG 含 `TCH_AXIS_LABEL / TCH_WALL / TCH_DIMENSION2` 等 CLASSES 类名但实体已为标准图元；CadButEaas 的 `报告厅5.dxf` 是 T3 风格中文建筑图）已纳入社区样本回归，见 `docs/community-samples-verify-20261222.json`。
