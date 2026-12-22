@@ -1329,7 +1329,8 @@ impl eframe::App for CadviewApp {
             }
 
             // 缩放：滚轮以光标为中心；双击适应全图
-            if response.hovered() {
+            // 正在拖动时忽略滚轮，避免与平移/框选同时触发
+            if response.hovered() && !response.dragged() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                 if scroll.abs() > 0.01 {
                     if let Some(pos) = response.hover_pos() {
