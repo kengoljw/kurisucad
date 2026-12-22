@@ -183,7 +183,12 @@ struct CadviewApp {
     needs_fit: bool,
     /// 下一次取景目标（初始加载时取主图框；空则适应全图）
     pending_fit_bbox: Option<[f64; 4]>,
-
+    /// 图层面板收窄（true = 收窄成图标条）
+    layers_collapsed: bool,
+    /// 图纸信息面板收窄
+    info_collapsed: bool,
+    /// 手型平移工具（H 键切换）
+    hand_tool: bool,
     // 测量（0=关 1=两点距离 2=面积/周长）
     measure_kind: u8,
     measure_pts: Vec<[f64; 2]>,
@@ -236,6 +241,9 @@ impl CadviewApp {
             show_info: cfg.show_info,
             needs_fit: false,
             pending_fit_bbox: None,
+            layers_collapsed: false,
+            info_collapsed: false,
+            hand_tool: false,
             measure_kind: 0,
             measure_pts: Vec::new(),
             box_start: None,
@@ -706,6 +714,16 @@ impl eframe::App for CadviewApp {
                 if i.key_pressed(egui::Key::F) || i.key_pressed(egui::Key::Home) {
                     self.pending_fit_bbox = None;
                     self.needs_fit = true;
+                }
+                if i.key_pressed(egui::Key::H) {
+                    self.hand_tool = !self.hand_tool;
+                    if self.hand_tool {
+                        self.measure_kind = 0;
+                        self.measure_pts.clear();
+                    }
+                }
+                if i.key_pressed(egui::Key::Escape) {
+                    self.hand_tool = false;
                 }
                 // 方向键平移（每次约 80 像素）
                 let step = 80.0 / self.view.scale;
