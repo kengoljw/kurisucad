@@ -829,6 +829,29 @@ impl eframe::App for CadviewApp {
                     }
                     vsep(ui);
 
+                    let hand_tip = if self.hand_tool {
+                        "手型平移（已开启，按 H 关闭）"
+                    } else {
+                        "手型平移（按 H 开启，Esc 关闭）"
+                    };
+                    if icons::button(
+                        ui,
+                        "mode_hand",
+                        hand_tip,
+                        self.scene.is_some(),
+                        self.hand_tool,
+                        ICON_BTN,
+                    )
+                    .clicked()
+                    {
+                        self.hand_tool = !self.hand_tool;
+                        if self.hand_tool {
+                            self.measure_kind = 0;
+                            self.measure_pts.clear();
+                        }
+                    }
+                    vsep(ui);
+
                     if icons::button(
                         ui,
                         "measure_len",
@@ -1060,26 +1083,40 @@ impl eframe::App for CadviewApp {
         let mut toggle_all = None;
         let mut isolate: Option<usize> = None;
         if self.show_layers && self.scene.is_some() {
+            let panel_w = if self.layers_collapsed { 44.0 } else { 220.0 };
             egui::Panel::left("layers")
-                .resizable(true)
-                .default_size(220.0)
-                .size_range(180.0..=360.0)
+                .resizable(!self.layers_collapsed)
+                .default_size(panel_w)
+                .size_range(if self.layers_collapsed { 44.0..=44.0 } else { 180.0..=360.0 })
                 .show(ui, |ui| {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.strong("图层");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("全部开").clicked() {
-                                toggle_all = Some(true);
-                            }
-                            if ui.small_button("全部关").clicked() {
-                                toggle_all = Some(false);
+                    if self.layers_collapsed {
+                        ui.add_space(4.0);
+                        ui.vertical_centered(|ui| {
+                            if icons::button(ui, "layers", "展开图层面板", true, false, 30.0)
+                                .clicked()
+                            {
+                                self.layers_collapsed = false;
                             }
                         });
-                    });
-                    ui.add_space(2.0);
-                    ui.separator();
-                    egui::ScrollArea::vertical().show(ui, |ui| {
+                    } else {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.strong("图层");
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("全部开").clicked() {
+                                    toggle_all = Some(true);
+                                }
+                                if ui.small_button("全部关").clicked() {
+                                    toggle_all = Some(false);
+                                }
+                                if ui.small_button("收窄").clicked() {
+                                    self.layers_collapsed = true;
+                                }
+                            });
+                        });
+                        ui.add_space(2.0);
+                        ui.separator();
+                        egui::ScrollArea::vertical().show(ui, |ui| {
                         if let Some(scene) = &self.scene {
                             for (i, layer) in scene.layers.iter().enumerate() {
                                 let vis = self.layers_visible.get(i).copied().unwrap_or(true);
@@ -1112,9 +1149,10 @@ impl eframe::App for CadviewApp {
                                 });
                             }
                         }
-                    });
+                        });
+                    }
                 });
-        }
+            }
         if let Some(v) = toggle_all {
             for slot in &mut self.layers_visible {
                 *slot = v;
@@ -1133,16 +1171,34 @@ impl eframe::App for CadviewApp {
 
         // ===== 右侧信息面板 =====
         if self.show_info && self.scene.is_some() {
+            let info_w = if self.info_collapsed { 44.0 } else { 230.0 };
             egui::Panel::right("info")
-                .resizable(true)
-                .default_size(230.0)
-                .size_range(180.0..=340.0)
+                .resizable(!self.info_collapsed)
+                .default_size(info_w)
+                .size_range(if self.info_collapsed { 44.0..=44.0 } else { 180.0..=340.0 })
                 .show(ui, |ui| {
-                    ui.add_space(4.0);
-                    ui.strong("图纸信息");
-                    ui.add_space(2.0);
-                    ui.separator();
-                    egui::ScrollArea::vertical().show(ui, |ui| {
+                    if self.info_collapsed {
+                        ui.add_space(4.0);
+                        ui.vertical_centered(|ui| {
+                            if icons::button(ui, "info", "展开图纸信息", true, false, 30.0)
+                                .clicked()
+                            {
+                                self.info_collapsed = false;
+                            }
+                        });
+                    } else {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.strong("图纸信息");
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("收窄").clicked() {
+                                    self.info_collapsed = true;
+                                }
+                            });
+                        });
+                        ui.add_space(2.0);
+                        ui.separator();
+                        egui::ScrollArea::vertical().show(ui, |ui| {
                         if let Some(scene) = &self.scene {
                             egui::Grid::new("info-grid")
                                 .num_columns(2)
@@ -1236,9 +1292,10 @@ impl eframe::App for CadviewApp {
                                 }
                             }
                         }
-                    });
+                        });
+                    }
                 });
-        }
+            }
 
         // ===== 中央画布 =====
         egui::CentralPanel::default().show(ui, |ui| {
@@ -1259,10 +1316,11 @@ impl eframe::App for CadviewApp {
                 self.needs_fit = false;
             }
 
-            // 平移：中键拖动，或空格+左键拖动
+            // 平移：中键拖动，或空格+左键拖动，或手型工具+左键拖动
             let space_down = ui.input(|i| i.key_down(egui::Key::Space));
             let panning = response.dragged_by(egui::PointerButton::Middle)
                 || (space_down && response.dragged_by(egui::PointerButton::Primary))
+                || (self.hand_tool && response.dragged_by(egui::PointerButton::Primary))
                 || (self.measure_kind != 2 && response.dragged_by(egui::PointerButton::Secondary));
             if panning {
                 let d = response.drag_delta();
@@ -1677,14 +1735,15 @@ impl eframe::App for CadviewApp {
                         .show(ui, |ui| {
                             for (k, d) in [
                                 ("Ctrl+O", "打开图纸"),
-                                ("中键 / 空格+左键 / 右键拖动", "平移"),
+                                ("中键 / 空格+左键 / 右键 / H手型工具", "平移"),
                                 ("滚轮 / + -", "以光标为中心缩放"),
                                 ("左键拖出矩形", "框选缩放"),
                                 ("双击 / F / Home", "适应全图"),
+                                ("H", "手型平移工具（Esc 退出）"),
                                 ("M", "两点距离测量（端点吸附）"),
                                 ("工具栏 measure_area", "面积/周长测量"),
                                 ("Ctrl+F", "查找文字，上一个/下一个跳转"),
-                                ("Esc", "退出测量 / 取消"),
+                                ("Esc", "退出测量 / 手型工具"),
                                 ("F1", "本窗口"),
                             ] {
                                 ui.label(k);

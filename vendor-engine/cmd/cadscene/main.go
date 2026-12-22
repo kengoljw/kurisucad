@@ -943,8 +943,67 @@ func principalRange(sorted []float64, lo, hi float64) (float64, float64) {
 // extents 用 go-cad 的 Tessellator 展开全部图元（含块递归）后算包围盒：
 // 0.5%–99.5% 分位排除天文坐标，再用 principalRange 收紧到主内容分量。
 func extents(doc *cad.Document) ([2]float64, [2]float64) {
-	prims := drawing.NewTessellator(doc).ExpandAll()
+	// 1) 头部图幅范围（大多数 CAD 软件保存时会更新）——O(1)
+	if doc.ExtMin.X != 0 || doc.ExtMin.Y != 0 || doc.ExtMax.X != 0 || doc.ExtMax.Y != 0 {
+		minX, minY := doc.ExtMin.X, doc.ExtMin.Y
+		maxX, maxY := doc.ExtMax.X, doc.ExtMax.Y
+		if maxX > minX && maxY > minY {
+			dx, dy := (maxX-minX)*0.05, (maxY-minY)*0.05
+			return [2]float64{minX - dx, minY - dy}, [2]float64{maxX + dx, maxY + dy}
+		}
+	}
+	// 2) 简化扫描：只遍历模型空间直属实体，不展开块、不 tessellate
 	var xs, ys []float64
+	addPt := func(x, y float64) {
+		if drawing.Plausible(x, y) {
+			xs = append(xs, x)
+			ys = append(ys, y)
+		}
+	}
+	for _, e := range doc.ModelSpace {
+		switch ent := e.(type) {
+		case *entity.EntLine:
+			addPt(ent.Start.X, ent.Start.Y)
+			addPt(ent.End.X, ent.End.Y)
+		case *entity.EntCircle:
+			addPt(ent.Center.X, ent.Center.Y)
+			addPt(ent.Center.X-ent.Radius, ent.Center.Y-ent.Radius)
+			addPt(ent.Center.X+ent.Radius, ent.Center.Y+ent.Radius)
+		case *entity.EntArc:
+			addPt(ent.Center.X, ent.Center.Y)
+		case *entity.EntEllipse:
+			addPt(ent.Center.X, ent.Center.Y)
+		case *entity.EntPoint:
+			addPt(ent.Location.X, ent.Location.Y)
+		case *entity.EntLwPolyline:
+			for _, v := range ent.Vertices {
+				addPt(v.X, v.Y)
+			}
+		case *entity.EntText:
+			addPt(ent.Insertion.X, ent.Insertion.Y)
+		case *entity.EntMText:
+			addPt(ent.Insertion.X, ent.Insertion.Y)
+		case *entity.EntInsert:
+			addPt(ent.Position.X, ent.Position.Y)
+		}
+	}
+	if len(xs) >= 4 {
+		sort.Float64s(xs)
+		sort.Float64s(ys)
+		at := func(a []float64, q float64) float64 {
+			return a[int(float64(len(a)-1)*q)]
+		}
+		minX, maxX := at(xs, 0.005), at(xs, 0.995)
+		minY, maxY := at(ys, 0.005), at(ys, 0.995)
+		if maxX-minX > 0 && maxY-minY > 0 {
+			minX, maxX = principalRange(xs, minX, maxX)
+			minY, maxY = principalRange(ys, minY, maxY)
+			dx, dy := (maxX-minX)*0.05, (maxY-minY)*0.05
+			return [2]float64{minX - dx, minY - dy}, [2]float64{maxX + dx, maxY + dy}
+		}
+	}
+	// 3) 退化：退回 Tessellator（小图或简化扫描不够用时）
+	prims := drawing.NewTessellator(doc).ExpandAll()
 	for _, p := range prims {
 		switch p.Kind {
 		case 0:
@@ -991,3 +1050,4 @@ func extents(doc *cad.Document) ([2]float64, [2]float64) {
 	dx, dy := (maxX-minX)*0.05, (maxY-minY)*0.05
 	return [2]float64{minX - dx, minY - dy}, [2]float64{maxX + dx, maxY + dy}
 }
+

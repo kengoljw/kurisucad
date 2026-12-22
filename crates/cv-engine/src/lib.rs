@@ -287,6 +287,9 @@ fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> Resu
 }
 
 /// 启动子进程并收集 stderr（独立线程排空，避免管道阻塞）。
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 fn run_status(
     exe: &Path,
     args: &[String],
@@ -301,6 +304,12 @@ fn run_status(
         cmd.stdout(Stdio::piped());
     } else {
         cmd.stdout(Stdio::null());
+    }
+    // Windows：不弹控制台窗口（CREATE_NO_WINDOW）
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().map_err(|e| {
         let missing = e.kind() == std::io::ErrorKind::NotFound;

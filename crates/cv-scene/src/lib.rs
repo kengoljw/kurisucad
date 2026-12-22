@@ -29,12 +29,13 @@ pub fn parse_scene(ndjson: &str) -> Result<Scene, ParseError> {
     let mut scene = Scene::default();
     let mut schema_seen: Option<u32> = None;
 
-    for (i, line) in ndjson.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let v: Value = serde_json::from_str(line).map_err(|e| ParseError {
+    // 流式 NDJSON 解析：用 Deserializer 逐行迭代，避免每行 from_str 的额外分配
+    let deserializer = serde_json::Deserializer::from_str(ndjson);
+    for (i, v) in deserializer
+        .into_iter::<Value>()
+        .enumerate()
+    {
+        let v = v.map_err(|e| ParseError {
             line: i + 1,
             message: format!("不是合法 JSON：{e}"),
         })?;
