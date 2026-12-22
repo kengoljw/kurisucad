@@ -176,15 +176,25 @@ def render(size):
     icon_big = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     icon_big.paste(grad, (0, 0), mask_big)
 
-    # 字母 C：白色，按字符墨迹盒做光学居中
+    # 主字母 A：白色，按字符墨迹盒做光学居中
     draw = ImageDraw.Draw(icon_big)
-    font = load_font(int(round(big * GLYPH_RATIO)))
-    box = draw.textbbox((0, 0), "C", font=font)
-    tw, th = box[2] - box[0], box[3] - box[1]
-    tx = (big - tw) / 2.0 - box[0]
+    main_font = load_font(int(round(big * GLYPH_RATIO)))
+    m_box = draw.textbbox((0, 0), "A", font=main_font)
+    m_tw, m_th = m_box[2] - m_box[0], m_box[3] - m_box[1]
+    m_tx = (big - m_tw) / 2.0 - m_box[0]
     # 视觉重心略偏上一点点
-    ty = (big - th) / 2.0 - box[1] - big * 0.012
-    draw.text((tx, ty), "C", font=font, fill=(255, 255, 255, 255))
+    m_ty = (big - m_th) / 2.0 - m_box[1] - big * 0.012
+    draw.text((m_tx, m_ty), "A", font=main_font, fill=(255, 255, 255, 255))
+
+    # 右下角 CAD：白色，加一点透明度，与左上主字母呼应
+    sub_font = load_font(int(round(big * 0.15)))
+    s_box = draw.textbbox((0, 0), "CAD", font=sub_font)
+    s_tw, s_th = s_box[2] - s_box[0], s_box[3] - s_box[1]
+    # 宽度 12%，高度 12%，适度缩小
+    pad = big * 0.12
+    s_tx = big * 0.75 - s_tw - pad  # 居中偏右
+    s_ty = big * 0.75 - s_th - pad  # 居中偏下
+    draw.text((s_tx, s_ty), "CAD", font=sub_font, fill=(255, 255, 255, 200))
 
     return bleed_edges(premultiplied_resize(icon_big, size))
 
