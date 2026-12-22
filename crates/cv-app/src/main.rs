@@ -357,7 +357,7 @@ impl CadviewApp {
         self.status = format!("正在导出当前视图 {}…", out.display());
         let path = out.clone();
         ctx.request_screenshot(move |image| {
-            let [w, h] = image.size();
+            let [w, h] = image.resolution();
             let mut raw = Vec::with_capacity(w * h * 4);
             for c in image.pixels() {
                 raw.extend_from_slice(&[c.r(), c.g(), c.b(), c.a()]);
