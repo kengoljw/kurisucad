@@ -212,6 +212,9 @@ fn verify(files: &[String], timeout: Duration) -> Value {
                                     "layers": scene.layers.len(),
                                     "sheets": scene.sheets.len(),
                                     "by_kind": scene.stats.by_kind,
+                                    "tch_classes": scene.stats.tch_classes,
+                                    "proxy_entities": scene.stats.proxy_entities,
+                                    "proxy_rendered": scene.stats.proxy_rendered,
                                 })
                             }
                         }

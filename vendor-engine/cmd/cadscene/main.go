@@ -407,7 +407,7 @@ func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) e
 		r, g, b := layerRGB(lc)
 		if err := w.line(map[string]any{
 			"type":       "layer",
-			"name":       lc.Name,
+			"name":       fixText(lc.Name),
 			"color":      []int{r, g, b},
 			"linetype":   "CONTINUOUS",
 			"lineweight": -3,
@@ -518,7 +518,7 @@ func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) e
 	for _, name := range classes {
 		up := strings.ToUpper(strings.TrimSpace(name))
 		if strings.HasPrefix(up, "TCH") || strings.HasPrefix(up, "TDB") || strings.HasPrefix(up, "TARCH") || strings.HasPrefix(up, "AEC_") || strings.HasPrefix(up, "GCAD") || strings.HasPrefix(up, "GSTAR") {
-			tchClasses = append(tchClasses, name)
+			tchClasses = append(tchClasses, fixText(name))
 		}
 	}
 	sort.Strings(tchClasses)
@@ -630,13 +630,13 @@ func entityLine(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.EntVer
 		}
 		return map[string]any{
 			"type": "entity", "kind": "text", "layer": layer, "handle": fmt.Sprintf("%X", c.Handle),
-			"text": drawing.StripMTextFormat(e.Text), "at": []float64{x, y},
+			"text": fixText(drawing.StripMTextFormat(e.Text)), "at": []float64{x, y},
 			"h": e.Height, "rot": e.Rotation, "halign": e.HAlign, "valign": e.VAlign, "style": "",
 		}
 	case *entity.EntMText:
 		return map[string]any{
 			"type": "entity", "kind": "mtext", "layer": layer, "handle": fmt.Sprintf("%X", c.Handle),
-			"text": drawing.StripMTextFormat(e.Text),
+			"text": fixText(drawing.StripMTextFormat(e.Text)),
 			"at":   []float64{e.Insertion.X, e.Insertion.Y},
 			"h":    e.TextHeight, "rot": math.Atan2(e.XAxisDir.Y, e.XAxisDir.X), "style": "",
 		}
@@ -675,7 +675,7 @@ func entityLine(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.EntVer
 	case *entity.EntAttrib:
 		return map[string]any{
 			"type": "entity", "kind": "text", "layer": layer, "handle": fmt.Sprintf("%X", c.Handle),
-			"text": drawing.StripMTextFormat(e.Text), "at": []float64{e.Insertion.X, e.Insertion.Y},
+			"text": fixText(drawing.StripMTextFormat(e.Text)), "at": []float64{e.Insertion.X, e.Insertion.Y},
 			"h": e.Height, "rot": e.Rotation, "halign": e.HAlign, "valign": e.VAlign, "style": "",
 		}
 	case *entity.EntHatch:
@@ -883,9 +883,65 @@ func layerCounts(doc *cad.Document) map[string]int64 {
 	return out
 }
 
-// extents 用 go-cad 的 Tessellator 展开全部图元（含块递归）后算包围盒。
-// 取端点坐标的 0.5%–99.5% 分位，排除错位解码产生的少量天文坐标，
-// 又不会像中位数法那样被密集填充区带偏（与 go-cad 渲染取景近似）。
+// principalRange 主内容分量范围：与 go-cad render 的取景口径一致，
+// 在分位粗框内做 64 带直方图，取点数最大的连通带簇（把远处孤立标注簇/
+// 异坐标图元分离出去，避免适应全图时主体被稀释成一个小点）。
+func principalRange(sorted []float64, lo, hi float64) (float64, float64) {
+	const (
+		bands             = 64
+		gapBreakNum, gapBreakDen = 3, 20
+	)
+	span := hi - lo
+	if span <= 0 || len(sorted) == 0 {
+		return lo, hi
+	}
+	bw := span / bands
+	gapBreak := bands * gapBreakNum / gapBreakDen
+	hist := make([]int, bands)
+	for _, v := range sorted {
+		i := int((v - lo) / bw)
+		if i < 0 {
+			i = 0
+		} else if i >= bands {
+			i = bands - 1
+		}
+		hist[i]++
+	}
+	bestLo, bestHi, bestN := lo, hi, 0
+	curLo, curHi, curN, gap := -1, -1, 0, gapBreak+1
+	flush := func(endBand int) {
+		if curN > bestN {
+			bestLo = lo + float64(curLo)*bw
+			bestHi = lo + float64(endBand+1)*bw
+			bestN = curN
+		}
+	}
+	for i, c := range hist {
+		if c > 0 {
+			if gap > gapBreak {
+				if curLo >= 0 {
+					flush(curHi)
+				}
+				curLo, curN = i, 0
+			}
+			curHi = i
+			curN += c
+			gap = 0
+		} else if curLo >= 0 {
+			gap++
+		}
+	}
+	if curLo >= 0 {
+		flush(curHi)
+	}
+	if bestN == 0 {
+		return lo, hi
+	}
+	return bestLo, bestHi
+}
+
+// extents 用 go-cad 的 Tessellator 展开全部图元（含块递归）后算包围盒：
+// 0.5%–99.5% 分位排除天文坐标，再用 principalRange 收紧到主内容分量。
 func extents(doc *cad.Document) ([2]float64, [2]float64) {
 	prims := drawing.NewTessellator(doc).ExpandAll()
 	var xs, ys []float64
@@ -930,7 +986,8 @@ func extents(doc *cad.Document) ([2]float64, [2]float64) {
 		}
 		return [2]float64{b.MinX, b.MinY}, [2]float64{b.MaxX, b.MaxY}
 	}
-	// 留 5% 边距。
+	minX, maxX = principalRange(xs, minX, maxX)
+	minY, maxY = principalRange(ys, minY, maxY)
 	dx, dy := (maxX-minX)*0.05, (maxY-minY)*0.05
 	return [2]float64{minX - dx, minY - dy}, [2]float64{maxX + dx, maxY + dy}
 }

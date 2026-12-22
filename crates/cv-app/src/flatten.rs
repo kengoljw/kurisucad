@@ -10,6 +10,8 @@ use cv_render::Xform;
 pub struct FlatPolyline {
     pub layer: u16,
     pub color: Option<[u8; 3]>,
+    /// 世界坐标包围盒 [minx,miny,maxx,maxy]（视口剔除用）。
+    pub bbox: [f64; 4],
     pub pts: Vec<[f64; 2]>,
 }
 
@@ -162,9 +164,17 @@ fn flatten_entity(
                 if world.len() >= 2 {
                     out.snap.push(world[0]);
                     out.snap.push(world[world.len() - 1]);
+                    let mut bbox = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+                    for p in &world {
+                        bbox[0] = bbox[0].min(p[0]);
+                        bbox[1] = bbox[1].min(p[1]);
+                        bbox[2] = bbox[2].max(p[0]);
+                        bbox[3] = bbox[3].max(p[1]);
+                    }
                     out.polylines.push(FlatPolyline {
                         layer: e.layer,
                         color: e.color,
+                        bbox,
                         pts: world,
                     });
                 }

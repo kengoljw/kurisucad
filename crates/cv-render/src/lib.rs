@@ -99,6 +99,21 @@ pub fn fit_view(scene: &Scene, viewport: [f64; 2]) -> View {
     }
 }
 
+/// 按世界坐标包围盒 [minx,miny,maxx,maxy] 自适应视口（用于跳转图框）。
+pub fn fit_bbox(bbox: [f64; 4], viewport: [f64; 2]) -> View {
+    let [minx, miny, maxx, maxy] = bbox;
+    let cx = (minx + maxx) / 2.0;
+    let cy = (miny + maxy) / 2.0;
+    let w = (maxx - minx).abs().max(1e-9);
+    let h = (maxy - miny).abs().max(1e-9);
+    let vw = viewport[0].max(1.0);
+    let vh = viewport[1].max(1.0);
+    View {
+        center: [cx, cy],
+        scale: ((vw / w).min(vh / h) * 0.92).clamp(1e-3, 1e5),
+    }
+}
+
 /// 线段投影后的屏幕长度（像素）。
 pub fn screen_length(a: [f64; 2], b: [f64; 2], view: &View) -> f32 {
     let pa = view.world_to_screen(a);

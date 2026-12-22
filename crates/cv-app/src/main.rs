@@ -181,6 +181,8 @@ struct CadviewApp {
     show_layers: bool,
     show_info: bool,
     needs_fit: bool,
+    /// 下一次取景目标（初始加载时取主图框；空则适应全图）
+    pending_fit_bbox: Option<[f64; 4]>,
 
     // 测量（0=关 1=两点距离 2=面积/周长）
     measure_kind: u8,
@@ -233,6 +235,7 @@ impl CadviewApp {
             show_layers: cfg.show_layers,
             show_info: cfg.show_info,
             needs_fit: false,
+            pending_fit_bbox: None,
             measure_kind: 0,
             measure_pts: Vec::new(),
             box_start: None,
@@ -381,10 +384,12 @@ impl CadviewApp {
                     Ok((scene, flat)) => {
                         let n = scene.entities.len();
                         let loaded_path = msg.path.clone();
+                        let main_sheet = pick_main_sheet(&scene, &flat);
                         self.layers_visible = vec![true; scene.layers.len().max(1)];
                         self.flat = Some(flat);
                         self.scene = Some(scene);
                         self.file = Some(msg.path);
+                        self.pending_fit_bbox = main_sheet;
                         self.needs_fit = true;
                         self.measure_pts.clear();
                         self.search_query.clear();
@@ -699,6 +704,7 @@ impl eframe::App for CadviewApp {
         if !typing {
             ctx.input(|i| {
                 if i.key_pressed(egui::Key::F) || i.key_pressed(egui::Key::Home) {
+                    self.pending_fit_bbox = None;
                     self.needs_fit = true;
                 }
                 // 方向键平移（每次约 80 像素）
@@ -779,6 +785,7 @@ impl eframe::App for CadviewApp {
                     )
                     .clicked()
                     {
+                        self.pending_fit_bbox = None;
                         self.needs_fit = true;
                     }
                     vsep(ui);
@@ -1189,17 +1196,25 @@ impl eframe::App for CadviewApp {
                             }
                             if !scene.sheets.is_empty() {
                                 ui.separator();
-                                ui.strong("图框");
+                                ui.strong("图框（点击跳转）");
                                 for s in &scene.sheets {
-                                    ui.label(format!(
-                                        "{} [{}]",
-                                        s.name,
-                                        s.bbox
-                                            .iter()
-                                            .map(|v| format!("{v:.0}"))
-                                            .collect::<Vec<_>>()
-                                            .join(", ")
-                                    ));
+                                    if ui
+                                        .selectable_label(
+                                            false,
+                                            format!(
+                                                "{} [{}]",
+                                                s.name,
+                                                s.bbox
+                                                    .iter()
+                                                    .map(|v| format!("{v:.0}"))
+                                                    .collect::<Vec<_>>()
+                                                    .join(", ")
+                                            ),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.pending_fit_bbox = Some(s.bbox);
+                                    }
                                 }
                             }
                         }
@@ -1215,10 +1230,13 @@ impl eframe::App for CadviewApp {
             let rect = response.rect;
             painter.rect_filled(rect, 0.0, bg);
 
-            if self.needs_fit {
+            let vp = [rect.width() as f64, rect.height() as f64];
+            if let Some(b) = self.pending_fit_bbox.take() {
+                self.view = cv_render::fit_bbox(b, vp);
+                self.needs_fit = false;
+            } else if self.needs_fit {
                 if let Some(scene) = &self.scene {
-                    self.view =
-                        cv_render::fit_view(scene, [rect.width() as f64, rect.height() as f64]);
+                    self.view = cv_render::fit_view(scene, vp);
                 }
                 self.needs_fit = false;
             }
@@ -1249,6 +1267,7 @@ impl eframe::App for CadviewApp {
                 }
             }
             if response.double_clicked() && self.measure_kind == 0 {
+                self.pending_fit_bbox = None;
                 self.needs_fit = true;
             }
 
@@ -1381,9 +1400,22 @@ impl eframe::App for CadviewApp {
                     },
                 );
 
-                // 折线
+                // 折线（先按世界包围盒剔除视口外的，避免投影整条大折线）
+                let half_w = rect.width() as f64 / 2.0 / view.scale.max(1e-12);
+                let half_h = rect.height() as f64 / 2.0 / view.scale.max(1e-12);
+                let vis_minx = view.center[0] - half_w * 1.1;
+                let vis_maxx = view.center[0] + half_w * 1.1;
+                let vis_miny = view.center[1] - half_h * 1.1;
+                let vis_maxy = view.center[1] + half_h * 1.1;
                 for pl in &flat.polylines {
                     if !self.layer_visible(pl.layer) {
+                        continue;
+                    }
+                    if pl.bbox[2] < vis_minx
+                        || pl.bbox[0] > vis_maxx
+                        || pl.bbox[3] < vis_miny
+                        || pl.bbox[1] > vis_maxy
+                    {
                         continue;
                     }
                     let color = self.layer_color(scene, pl.layer, pl.color);
@@ -1680,6 +1712,48 @@ impl CadviewApp {
         });
         adapt_color(rgb, self.dark)
     }
+}
+
+/// 多图框/多簇图纸：按图元落点数量选出主体图框（初始取景用）。
+/// 没有图框时返回 None（走全图范围）。
+fn pick_main_sheet(scene: &Scene, flat: &flatten::FlatScene) -> Option<[f64; 4]> {
+    if scene.sheets.len() <= 1 {
+        return None;
+    }
+    let inside = |p: [f64; 2], b: &[f64; 4]| {
+        p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3]
+    };
+    let mut best: Option<(usize, [f64; 4])> = None;
+    for s in &scene.sheets {
+        let b = &s.bbox;
+        let w = (b[2] - b[0]).max(0.0);
+        let h = (b[3] - b[1]).max(0.0);
+        if w <= 0.0 || h <= 0.0 {
+            continue;
+        }
+        let mut count = 0usize;
+        for pl in &flat.polylines {
+            if let Some(p) = pl.pts.first() {
+                if inside(*p, b) {
+                    count += 1;
+                }
+            }
+        }
+        for t in &flat.texts {
+            if inside(t.text.at, b) {
+                count += 1;
+            }
+        }
+        for pt in &flat.points {
+            if inside(pt.at, b) {
+                count += 1;
+            }
+        }
+        if best.as_ref().map_or(true, |(c, _)| count > *c) {
+            best = Some((count, s.bbox));
+        }
+    }
+    best.filter(|(c, _)| *c > 0).map(|(_, b)| b)
 }
 
 /// DWG 文件头版本 → 对应 AutoCAD 年份说明。

@@ -114,6 +114,14 @@ func (r *pxReader) points() ([]pxPoint, bool) {
 	return pts, true
 }
 
+// fixText 把可能为 GBK 码页字节的 Go 字符串转成合法 UTF-8。
+func fixText(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return pxDecodeString([]byte(s))
+}
+
 func pxDecodeString(b []byte) string {
 	if len(b) == 0 {
 		return ""
