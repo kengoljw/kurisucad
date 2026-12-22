@@ -335,6 +335,43 @@ impl CadviewApp {
         });
     }
 
+    /// 导出当前视图 PNG（所见即所得）：通过 egui 截屏接口抓取渲染结果。
+    fn start_view_png_export(&mut self, ctx: &egui::Context) {
+        let default_name = match &self.file {
+            Some(f) => format!(
+                "{}-view.png",
+                f.file_stem()
+                    .map(|x| x.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "drawing".into())
+            ),
+            None => "view.png".to_string(),
+        };
+        let out = match rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("PNG", &["png"])
+            .save_file()
+        {
+            Some(p) => p,
+            None => return,
+        };
+        self.status = format!("正在导出当前视图 {}…", out.display());
+        let path = out.clone();
+        ctx.request_screenshot(move |image| {
+            let [w, h] = image.size();
+            let mut raw = Vec::with_capacity(w * h * 4);
+            for c in image.pixels() {
+                raw.extend_from_slice(&[c.r(), c.g(), c.b(), c.a()]);
+            }
+            match image::RgbaImage::from_raw(w as u32, h as u32, raw) {
+                Some(img) => {
+                    let _ = img.save(&path);
+                }
+                None => {}
+            }
+        });
+        self.rt.log(&format!("导出当前视图 PNG {}", out.display()));
+    }
+
     fn poll_background(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.load_rx {
             if let Ok(msg) = rx.try_recv() {
@@ -854,6 +891,18 @@ impl eframe::App for CadviewApp {
                     }
                     vsep(ui);
 
+                    if icons::button(
+                        ui,
+                        "export",
+                        "导出当前视图 PNG（所见即所得）",
+                        has_scene,
+                        false,
+                        ICON_BTN,
+                    )
+                    .clicked()
+                    {
+                        self.start_view_png_export(&ctx);
+                    }
                     if icons::button(ui, "photo", "导出 PNG 整图", can_export, false, ICON_BTN)
                         .clicked()
                     {
