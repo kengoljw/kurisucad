@@ -888,7 +888,7 @@ impl eframe::App for CadviewApp {
                     if icons::button(ui, theme_icon, theme_tip, true, false, ICON_BTN).clicked() {
                         self.toggle_theme();
                     }
-                    if icons::button(ui, "help", "关于 KURISUcad", true, false, ICON_BTN).clicked()
+                    if icons::button(ui, "help", "帮助与关于  (F1)", true, false, ICON_BTN).clicked()
                     {
                         self.about_open = true;
                         if self.engine_info.is_none() {
@@ -1177,7 +1177,8 @@ impl eframe::App for CadviewApp {
             // 平移：中键拖动，或空格+左键拖动
             let space_down = ui.input(|i| i.key_down(egui::Key::Space));
             let panning = response.dragged_by(egui::PointerButton::Middle)
-                || (space_down && response.dragged_by(egui::PointerButton::Primary));
+                || (space_down && response.dragged_by(egui::PointerButton::Primary))
+                || (self.measure_kind != 2 && response.dragged_by(egui::PointerButton::Secondary));
             if panning {
                 let d = response.drag_delta();
                 self.view.center[0] -= d.x as f64 / self.view.scale;
@@ -1544,7 +1545,7 @@ impl eframe::App for CadviewApp {
         // ===== 关于窗口 =====
         if self.about_open {
             let mut open = true;
-            egui::Window::new("关于 KURISUcad")
+            egui::Window::new("帮助与关于 KURISUcad")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -1569,6 +1570,33 @@ impl eframe::App for CadviewApp {
                             ui.label("正在检查引擎…");
                         }
                     }
+                    ui.separator();
+                    ui.strong("快捷键与操作");
+                    egui::Grid::new("help-keys")
+                        .num_columns(2)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for (k, d) in [
+                                ("Ctrl+O", "打开图纸"),
+                                ("中键 / 空格+左键 / 右键拖动", "平移"),
+                                ("滚轮 / + -", "以光标为中心缩放"),
+                                ("左键拖出矩形", "框选缩放"),
+                                ("双击 / F / Home", "适应全图"),
+                                ("M", "两点距离测量（端点吸附）"),
+                                ("工具栏 measure_area", "面积/周长测量"),
+                                ("Ctrl+F", "查找文字，上一个/下一个跳转"),
+                                ("Esc", "退出测量 / 取消"),
+                                ("F1", "本窗口"),
+                            ] {
+                                ui.label(k);
+                                ui.label(d);
+                                ui.end_row();
+                            }
+                        });
+                    ui.separator();
+                    ui.strong("天正 / 浩辰");
+                    ui.label("普通 DWG/DXF 直接打开；含天正对象时：有代理图形按只读预览显示，");
+                    ui.label("否则请在天正「图形导出」选 T3 格式后再看（见 docs\\tianzheng-haochen.md）。");
                     ui.separator();
                     ui.strong("运行信息");
                     ui.label(format!("数据目录：{}", self.rt.data_dir.display()));
@@ -1698,11 +1726,17 @@ fn draw_text(painter: &egui::Painter, center: Pos2, view: &View, t: &Text, color
     let s = view.world_to_screen(t.at);
     let pos = Pos2::new(center.x + s[0], center.y + s[1]);
     let font = FontId::proportional(size_px as f32);
-    let align = match t.halign {
-        1 => egui::Align2::CENTER_BOTTOM,
-        2 => egui::Align2::RIGHT_BOTTOM,
-        _ => egui::Align2::LEFT_BOTTOM,
+    let h_align = match t.halign {
+        1 => egui::Align::Center,
+        2 => egui::Align::Max,
+        _ => egui::Align::Min,
     };
+    let v_align = match t.valign {
+        2 => egui::Align::Center,
+        3 => egui::Align::Min,
+        _ => egui::Align::Max,
+    };
+    let align = egui::Align2([h_align, v_align]);
     if t.rotation.abs() < 1e-4 {
         painter.text(pos, align, &t.text, font, color);
     } else {
