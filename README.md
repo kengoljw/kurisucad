@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/img/icon.png" alt="kurisucad 图标" height="108">
+  <img src="docs/img/icon.png" alt="KURISUcad 图标：A 字 + CAD 标识" height="108">
 </p>
 
-<h1 align="center">kurisucad</h1>
+<h1 align="center">KURISUcad</h1>
 
 <p align="center"><strong>图纸打开就看，尺寸量得准，绿色一个文件夹带走。</strong></p>
 
