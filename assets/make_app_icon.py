@@ -176,24 +176,24 @@ def render(size):
     icon_big = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     icon_big.paste(grad, (0, 0), mask_big)
 
-    # 主字母 A：白色，按字符墨迹盒做光学居中
+    # 主字母 A：缩小到 45%，上移，干净清晰
     draw = ImageDraw.Draw(icon_big)
-    main_font = load_font(int(round(big * GLYPH_RATIO)))
+    main_font = load_font(int(round(big * 0.45)))
     m_box = draw.textbbox((0, 0), "A", font=main_font)
     m_tw, m_th = m_box[2] - m_box[0], m_box[3] - m_box[1]
     m_tx = (big - m_tw) / 2.0 - m_box[0]
-    # 视觉重心略偏上一点点
-    m_ty = (big - m_th) / 2.0 - m_box[1] - big * 0.012
+    # 上移 4%（避免与 CAD 重叠）
+    m_ty = (big - m_th) / 2.0 - m_box[1] - big * 0.04
     draw.text((m_tx, m_ty), "A", font=main_font, fill=(255, 255, 255, 255))
 
-    # 右下角 CAD：白色，加一点透明度，与左上主字母呼应
+    # 右下角 CAD：白色，加一点透明度，放在 A 的右下侧但不在 A 上
     sub_font = load_font(int(round(big * 0.15)))
     s_box = draw.textbbox((0, 0), "CAD", font=sub_font)
     s_tw, s_th = s_box[2] - s_box[0], s_box[3] - s_box[1]
-    # 宽度 12%，高度 12%，适度缩小
     pad = big * 0.12
-    s_tx = big * 0.75 - s_tw - pad  # 居中偏右
-    s_ty = big * 0.75 - s_th - pad  # 居中偏下
+    # 把 CAD 放在 A 的右下侧之外，避开 A 的边界
+    s_tx = (big * 0.55 + m_tw/2) + pad  # 从 55% 开始算
+    s_ty = (big * 0.55 + m_th/2) - big * 0.08  # 上移 8% 避免重叠
     draw.text((s_tx, s_ty), "CAD", font=sub_font, fill=(255, 255, 255, 200))
 
     return bleed_edges(premultiplied_resize(icon_big, size))
