@@ -86,26 +86,31 @@ pub fn scene_bounds(scene: &Scene) -> ([f64; 2], [f64; 2]) {
 /// 让视口自适应全图：center 取包围盒中心，scale 使整图落入视口尺寸。
 pub fn fit_view(scene: &Scene, viewport: [f64; 2]) -> View {
     let (min, max) = scene_bounds(scene);
+    fit_bbox([min[0], min[1], max[0], max[1]], viewport)
+}
+
+/// 按世界坐标包围盒 [minx,miny,maxx,maxy] 自适应视口（用于跳转图框）。
+/// 非有限值回退为 1×1 小区域，避免 NaN；逆序 min/max 自动交换。
+pub fn fit_bbox(bbox: [f64; 4], viewport: [f64; 2]) -> View {
+    let mut min = [bbox[0], bbox[1]];
+    let mut max = [bbox[2], bbox[3]];
+    for v in min.iter().chain(max.iter()) {
+        if !v.is_finite() {
+            min = [0.0, 0.0];
+            max = [1.0, 1.0];
+            break;
+        }
+    }
+    if max[0] < min[0] {
+        std::mem::swap(&mut min[0], &mut max[0]);
+    }
+    if max[1] < min[1] {
+        std::mem::swap(&mut min[1], &mut max[1]);
+    }
     let cx = (min[0] + max[0]) / 2.0;
     let cy = (min[1] + max[1]) / 2.0;
     let w = (max[0] - min[0]).max(1e-9);
     let h = (max[1] - min[1]).max(1e-9);
-    let vw = viewport[0].max(1.0);
-    let vh = viewport[1].max(1.0);
-    let scale = (vw / w).min(vh / h) * 0.92;
-    View {
-        center: [cx, cy],
-        scale: scale.clamp(1e-3, 1e5),
-    }
-}
-
-/// 按世界坐标包围盒 [minx,miny,maxx,maxy] 自适应视口（用于跳转图框）。
-pub fn fit_bbox(bbox: [f64; 4], viewport: [f64; 2]) -> View {
-    let [minx, miny, maxx, maxy] = bbox;
-    let cx = (minx + maxx) / 2.0;
-    let cy = (miny + maxy) / 2.0;
-    let w = (maxx - minx).abs().max(1e-9);
-    let h = (maxy - miny).abs().max(1e-9);
     let vw = viewport[0].max(1.0);
     let vh = viewport[1].max(1.0);
     View {
@@ -337,6 +342,19 @@ mod tests {
         let view = fit_view(&scene, [1000.0, 1000.0]);
         assert_eq!(view.center, [500.0, 500.0]);
         assert!(view.scale > 0.0);
+    }
+
+    #[test]
+    fn fit_bbox_handles_invalid_and_reversed_input() {
+        // 非有限值回退为 1×1 小区域，不产生 NaN。
+        let v = fit_bbox([f64::NAN, 0.0, 10.0, 10.0], [800.0, 600.0]);
+        assert!(v.center.iter().all(|c| c.is_finite()));
+        assert!(v.scale.is_finite() && v.scale > 0.0);
+
+        // 逆序 min/max 自动交换。
+        let r = fit_bbox([10.0, 10.0, 0.0, 0.0], [800.0, 600.0]);
+        assert_eq!(r.center, [5.0, 5.0]);
+        assert!(r.scale.is_finite() && r.scale > 0.0);
     }
 
     #[test]
