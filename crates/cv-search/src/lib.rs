@@ -19,12 +19,32 @@ pub fn search(texts: &[Text], query: &str) -> Vec<Hit> {
     let lower = query.to_lowercase();
     let mut hits = Vec::new();
     for (i, t) in texts.iter().enumerate() {
-        let hay = t.text.to_lowercase();
+        // 逐字符小写并记录「原文字节起点 → 小写字节起点」映射，
+        // 使命中区间落在原文字符边界上（如 "İ" 小写后会变两个字符）。
+        let mut hay = String::new();
+        let mut map: Vec<(usize, usize)> = Vec::new();
+        for (orig, ch) in t.text.char_indices() {
+            map.push((orig, hay.len()));
+            hay.extend(ch.to_lowercase());
+        }
+        map.push((t.text.len(), hay.len()));
         let mut from = 0;
         while let Some(rel) = hay[from..].find(&lower) {
-            let start = from + rel;
-            hits.push(Hit { text_index: i, byte_range: (start, start + lower.len()) });
-            from = start + lower.len().max(1);
+            let ls = from + rel;
+            let le = ls + lower.len();
+            let orig_start = map
+                .iter()
+                .rev()
+                .find(|(_, lo)| *lo <= ls)
+                .map(|(o, _)| *o)
+                .unwrap_or(0);
+            let orig_end = map
+                .iter()
+                .find(|(_, lo)| *lo >= le)
+                .map(|(o, _)| *o)
+                .unwrap_or(t.text.len());
+            hits.push(Hit { text_index: i, byte_range: (orig_start, orig_end) });
+            from = le.max(ls + 1);
         }
     }
     hits
@@ -53,5 +73,16 @@ mod tests {
         let texts = vec![txt("一层平面图"), txt("平面"), txt("剖面")];
         let hits = search(&texts, "平面");
         assert_eq!(hits.len(), 2);
+    }
+
+    #[test]
+    fn byte_range_is_on_original_char_boundary() {
+        // "İ" 小写后变成两个字符，但偏移应落回原文
+        let texts = vec![txt("İstanbul PLAN")];
+        let hits = search(&texts, "plan");
+        assert_eq!(hits.len(), 1);
+        let (a, b) = hits[0].byte_range;
+        assert!(texts[0].text.is_char_boundary(a) && texts[0].text.is_char_boundary(b));
+        assert_eq!(&texts[0].text[a..b], "PLAN");
     }
 }

@@ -1846,5 +1846,26 @@ func SanitizeSheetName(name string) string {
 	if runes := []rune(s); len(runes) > 80 {
 		s = string(runes[:80])
 	}
+	// Windows 保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）不能直接作文件名：
+	// 按主干名（第一个 '.' 之前）判断，保留名后补下划线。
+	upper := strings.ToUpper(s)
+	base := upper
+	suffix := ""
+	if idx := strings.IndexByte(upper, '.'); idx >= 0 {
+		base = upper[:idx]
+		suffix = s[idx:]
+	}
+	if sheetReservedNames[base] {
+		s = s[:len(base)] + "_" + suffix
+	}
 	return s
+}
+
+// sheetReservedNames Windows 保留设备名集合。
+var sheetReservedNames = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true,
+	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true,
+	"COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true,
+	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
 }

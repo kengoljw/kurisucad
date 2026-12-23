@@ -7,13 +7,12 @@ members = [
     "crates/cv-render",
     "crates/cv-measure",
     "crates/cv-search",
-    "crates/cv-export",
     "crates/cv-app",
     "crates/cv-cli",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.80"

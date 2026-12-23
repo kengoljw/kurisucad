@@ -2,7 +2,6 @@
 //! Win11 22H2+ 用 DWMWA_CAPTION_COLOR 改色，老系统调用失败保持系统默认。
 //! 枚举本进程顶层可见窗口取 HWND（eframe 未暴露句柄）。
 
-#![allow(dead_code)]
 
 /// 给窗口栏上色；Win11 用 DWMWA_CAPTION_COLOR，老系统保持默认；返回是否成功。
 #[cfg(target_os = "windows")]

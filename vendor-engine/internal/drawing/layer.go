@@ -16,10 +16,16 @@ import (
 // 消费方使用；渲染不需要，故历史路径未保存——R13-R2007 在扫描定位时
 // 顺手捕获，R2010+ 从对象字符串流补读，JSON/DXF 来源直接来自解析输入）。
 type LayerColor struct {
-	Index     uint16
-	TrueColor uint32
-	HasTrue   bool
-	Name      string
+	Index      uint16
+	TrueColor  uint32
+	HasTrue    bool
+	Name       string
+	Linetype   string // 图层线型名（DXF 组码 6；空=CONTINUOUS/未知）
+	Lineweight int16  // 图层线宽（1/100 mm；0/-3=默认）
+	LtypeHandle uint64 // 图层线型句柄（DWG handle 流；供映射 LTYPE 表名）
+	Frozen     bool    // DXF 组码 70 bit1（冻结层）
+	Locked     bool    // DXF 组码 70 bit4（锁定层）
+	NoPlot     bool    // 是否禁止打印（DXF 组码 290=0）
 }
 
 // layerCMCLayouts CMC 变体位模式表：每项 3 个位标志编码一种字段排列——
@@ -35,17 +41,72 @@ var layerCMCLayouts = [8]uint8{0x0, 0x1, 0x2, 0x4, 0x3, 0x5, 0x6, 0x7}
 // owner/xdic/xref/ltype 等 handle 字段在 bitsize 起的 handle 流，不占 dat 流。
 // R2010+ 走 UMC/OT 前缀 + 字符串流名称路径。
 func decodeLayerRecord(rec *objrec.ObjectRecord, objHandle uint64, ver container.DwgVersion) (LayerColor, error) {
+	var lc LayerColor
+	var err error
 	if ver == container.VerR13 || ver == container.VerR14 || ver == container.VerR2000 {
 		// R13/R14/R2000：dat 流顺序完全确定，直接按 spec 解析并以
 		// bitsize 闭环校验；失败时回退历史扫描路径。
-		if lc, err := decodeLayerRecordPreR2004(rec, objHandle, ver); err == nil {
+		if lc, err = decodeLayerRecordPreR2004(rec, objHandle, ver); err == nil {
+			lc.LtypeHandle = readLayerLtypeHandle(rec, ver)
 			return lc, nil
 		}
 	}
 	if rec.R2010Plus {
-		return decodeLayerRecordR2010Plus(rec, objHandle, ver)
+		lc, err = decodeLayerRecordR2010Plus(rec, objHandle, ver)
+	} else {
+		lc, err = scanLayerRecordClassic(rec, objHandle, ver)
 	}
-	return scanLayerRecordClassic(rec, objHandle, ver)
+	if err == nil {
+		lc.LtypeHandle = readLayerLtypeHandle(rec, ver)
+	}
+	return lc, err
+}
+
+// readLayerLtypeHandle 从 LAYER 记录的 handle 流取线型句柄。
+// 表记录公共 handle 流顺序：owner → xdic → xref → plotstyle → ltype。
+// R2000/R13/R14 的 handle 流起点由 dat 流的 bitsize 字段给出；R2010+ 由
+// 记录头推导（DataEndBit）。读取失败返回 0（不影响颜色/名称）。
+func readLayerLtypeHandle(rec *objrec.ObjectRecord, ver container.DwgVersion) uint64 {
+	var pos uint64
+	switch {
+	case rec.R2010Plus:
+		pos = rec.DataEndBit()
+	case ver == container.VerR2000 || ver == container.VerR13 || ver == container.VerR14 || ver == container.VerR2004 || ver == container.VerR2007:
+		h, err := objrec.ParseObjHeader(rec)
+		if err != nil {
+			return 0
+		}
+		r := rec.BodyBitStream()
+		r.SetBitPos(h.DataStartBit)
+		if ver == container.VerR13 || ver == container.VerR14 {
+			if _, err := r.ReadH(); err != nil {
+				return 0
+			}
+			if err := skipLayerEED(r); err != nil {
+				return 0
+			}
+		}
+		bs, err := r.ReadRL()
+		if err != nil {
+			return 0
+		}
+		pos = uint64(bs)
+	default:
+		pos = rec.DataEndBit()
+	}
+	r := rec.BodyBitStream()
+	r.SetBitPos(pos)
+	var ltype uint64
+	for i := 0; i < 5; i++ {
+		h, err := r.ReadH()
+		if err != nil {
+			return 0
+		}
+		if i == 4 {
+			ltype = h.Value
+		}
+	}
+	return ltype
 }
 
 // decodeLayerRecordR2010Plus R2010+ 路径：先走 dat 流确定式解析

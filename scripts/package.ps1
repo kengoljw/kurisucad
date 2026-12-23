@@ -30,6 +30,12 @@ New-Item -ItemType Directory -Force (Join-Path $pkg "LICENSES") | Out-Null
 Copy-Item (Join-Path $root "target\release\cadview.exe") $pkg
 Copy-Item (Join-Path $root "gocad.exe") $pkg
 Copy-Item (Join-Path $root "engine.json") $pkg
+# 打包时把侧车 gocad.exe 的 SHA-256 注入 dist 的 engine.json（运行前校验文件完整性）
+$hash = (Get-FileHash (Join-Path $pkg "gocad.exe") -Algorithm SHA256).Hash.ToLower()
+$ej = Join-Path $pkg "engine.json"
+$ejObj = Get-Content $ej -Raw | ConvertFrom-Json
+$ejObj | Add-Member -NotePropertyName sha256 -NotePropertyValue $hash -Force
+$ejObj | ConvertTo-Json | Set-Content $ej -Encoding ascii
 Copy-Item (Join-Path $root "vendor-engine\LICENSE") (Join-Path $pkg "LICENSES\Apache-2.0-go-cad.txt")
 Get-ChildItem (Join-Path $root "packaging\LICENSES") -File | ForEach-Object { Copy-Item $_.FullName (Join-Path $pkg "LICENSES") }
 Copy-Item (Join-Path $root "packaging\THIRD_PARTY_NOTICES.txt") $pkg
@@ -39,7 +45,8 @@ Copy-Item (Join-Path $root "packaging\取消文件关联.bat") $pkg
 New-Item -ItemType Directory -Force (Join-Path $pkg "docs") | Out-Null
 Copy-Item (Join-Path $root "docs\tianzheng-haochen.md") (Join-Path $pkg "docs")
 
-$version = "v0.2"
+$verLine = Select-String -Path (Join-Path $root "Cargo.toml") -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+$version = "v" + $verLine.Matches[0].Groups[1].Value
 $zip = Join-Path $distRoot "cadview-$version-win64.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Get-ChildItem $pkg | Compress-Archive -DestinationPath $zip -CompressionLevel Optimal

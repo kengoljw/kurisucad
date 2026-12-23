@@ -258,9 +258,29 @@ func decodeGenericLTYPE(R *bitstream.BitStream, Ver container.DwgVersion, fr *Gf
 		return err
 	}
 	if numdashes > 0 {
-		// dash 的 shape 细节（complex_shapecode/style/scale/rotation 等）
-		// 当前语料未出现，遇到时按 spec 逐字段扩展
-		return fmt.Errorf("cad: LTYPE dashes=%d 暂不支持", numdashes)
+		// dashes×N：BD length + BS complex_shapecode + RD x_offset +
+		// RD y_offset + RD scale + RD rotation + BS shape_flag。
+		// 解码失败时保留已解析的 name/description/pattern_len，不丢整条记录
+		// （图层线型名映射仍可生效）。
+		for i := int64(0); i < numdashes; i++ {
+			p := fmt.Sprintf("dashes.%d.", i)
+			if _, err := fr.BDv(p+"length", g); err != nil {
+				return nil
+			}
+			if _, err := fr.BSv(p+"complex_shapecode", g); err != nil {
+				return nil
+			}
+			for _, k := range []string{"x_offset", "y_offset", "scale", "rotation"} {
+				v, e := R.ReadRD()
+				if e != nil {
+					return nil
+				}
+				g.Fields = append(g.Fields, ObjField{p + k, v})
+			}
+			if _, err := fr.BSv(p+"shape_flag", g); err != nil {
+				return nil
+			}
+		}
 	}
 	// UNTIL(R_2004)（含 R_2004）：strings_area 固定 256 字节 BINARY
 	// （复杂线型的文字区）

@@ -1,12 +1,29 @@
 @echo off
-rem 将 DWG/DXF 文件关联到本目录的 cadview.exe
-rem 只写当前用户注册表 HKCU，不需要管理员权限。
+rem 把 DWG/DXF 文件关联到本目录的 cadview.exe
+rem 只写当前用户的 HKCU，不需要管理员权限。
+rem 首次注册前会把 HKCU 下 .dwg/.dxf 的原默认值备份到 data\assoc-backup.txt，
+rem 之后用「取消文件关联.bat」可还原，不丢失原有天正/中望等关联。
 setlocal
 set "EXE=%~dp0cadview.exe"
 if not exist "%EXE%" (
-  echo 找不到 cadview.exe，请把本脚本和 cadview.exe 放在同一目录。
+  echo 找不到 cadview.exe，请把本脚本与 cadview.exe 放在同一目录。
   pause
   exit /b 1
+)
+set "BACKUP=%~dp0data\assoc-backup.txt"
+if not exist "%~dp0data" mkdir "%~dp0data"
+if not exist "%BACKUP%" (
+  echo # KURISUcad 文件关联备份（首次注册时生成，取消关联时还原）> "%BACKUP%"
+  for %%E in (dwg dxf) do (
+    set "FOUND="
+    for /f "tokens=1,2,*" %%A in ('reg query "HKCU\Software\Classes\.%%E" /ve 2^>nul ^| findstr /i "REG_SZ"') do (
+      echo %%E=%%C>> "%BACKUP%"
+      set "FOUND=1"
+    )
+    if not defined FOUND (
+      >> "%BACKUP%" echo %%E=__NONE__
+    )
+  )
 )
 set "ICON=\"%EXE%\",0"
 set "CMD=\"%EXE%\" \"%%1\""
@@ -19,5 +36,6 @@ reg add "HKCU\Software\Classes\KURISUcad.dwg\DefaultIcon" /ve /t REG_SZ /d "%ICO
 reg add "HKCU\Software\Classes\KURISUcad.dxf\DefaultIcon" /ve /t REG_SZ /d "%ICON%" /f >nul
 reg add "HKCU\Software\Classes\KURISUcad.dwg\shell\open\command" /ve /t REG_SZ /d "%CMD%" /f >nul
 reg add "HKCU\Software\Classes\KURISUcad.dxf\shell\open\command" /ve /t REG_SZ /d "%CMD%" /f >nul
-echo 已注册 DWG/DXF 文件关联（仅当前用户）。双击图纸即可用 KURISUcad 打开。
+echo 已注册 DWG/DXF 文件关联（仅当前用户）。原有 .dwg/.dxf 关联已备份到 data\assoc-backup.txt。
+echo 现在双击图纸会用 KURISUcad 打开。
 pause

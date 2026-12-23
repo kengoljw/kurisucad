@@ -511,6 +511,11 @@ func TestSanitizeSheetName(t *testing.T) {
 		{"---标题---", "标题"},
 		{"", "sheet"},
 		{"///", "sheet"},
+		{"CON", "CON_"},
+		{"con.txt", "con_.txt"},
+		{"COM1", "COM1_"},
+		{"LPT9.log", "LPT9_.log"},
+		{"CONSOLE", "CONSOLE"},
 		{strings.Repeat("长", 100), strings.Repeat("长", 80)},
 	}
 	for _, c := range cases {

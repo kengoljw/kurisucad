@@ -72,6 +72,14 @@ func errCodeName(code int) string {
 }
 
 func main() {
+	// 顶层 recover：引擎 panic 走专用退出码 70 + stderr 一行 JSON，不静默崩溃。
+	defer func() {
+		if r := recover(); r != nil {
+			b, _ := json.Marshal(errLine{Code: "panic", Message: "引擎内部错误", Detail: fmt.Sprint(r)})
+			fmt.Fprintln(os.Stderr, string(b))
+			os.Exit(70)
+		}
+	}()
 	if len(os.Args) < 2 {
 		fail(exitBadArgs, "缺少子命令", "支持 version / scene / render")
 	}
@@ -278,8 +286,14 @@ func writeSheets(out string, render func() ([]cad.SheetResult, error)) error {
 	}
 	ext := filepath.Ext(out)
 	base := strings.TrimSuffix(out, ext)
+	seen := map[string]int{}
 	for i, r := range results {
 		name := cad.SanitizeSheetName(r.Name)
+		// 同批导出重名图框去重：第二次起按 -2、-3 递增
+		seen[name]++
+		if n := seen[name]; n > 1 {
+			name = fmt.Sprintf("%s-%d", name, n)
+		}
 		p := fmt.Sprintf("%s-%d-%s%s", base, i+1, name, ext)
 		if err := os.WriteFile(p, r.Data, 0644); err != nil {
 			return err
@@ -399,21 +413,50 @@ func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) e
 		return err
 	}
 
-	// 图层：handle → LayerColor。同时建立 handle → 数组下标映射，
+	// 图层：handle → LayerColor。同时建立 handle → 数组下标映射， 
 	// 供实体行的 layer 字段（协议用索引，见 DEV-DESIGN §5.5 Entity.layer: u16）。
 	layerIndex := make(map[uint64]int, len(doc.LayerColors))
+	handles := make([]uint64, 0, len(doc.LayerColors))
+	for h := range doc.LayerColors {
+		handles = append(handles, h)
+	}
+	sort.Slice(handles, func(i, j int) bool { return handles[i] < handles[j] })
+
 	i := 0
-	for handle, lc := range doc.LayerColors {
+	internalObjs := doc.InternalObjects()
+	ltypeName := func(h uint64) string {
+		g := internalObjs[h]
+		if g == nil || g.Name != "LTYPE" {
+			return ""
+		}
+		if s, ok := g.Field("name").(string); ok {
+			return fixText(s)
+		}
+		return ""
+	}
+	for _, handle := range handles {
+		lc := doc.LayerColors[handle]
 		r, g, b := layerRGB(lc)
+		lt := lc.Linetype
+		if lt == "" && lc.LtypeHandle != 0 {
+			lt = ltypeName(lc.LtypeHandle)
+		}
+		if lt == "" {
+			lt = "CONTINUOUS"
+		}
+		lw := int(lc.Lineweight)
+		if lw <= 0 {
+			lw = -3
+		}
 		if err := w.line(map[string]any{
 			"type":       "layer",
 			"name":       fixText(lc.Name),
 			"color":      []int{r, g, b},
-			"linetype":   "CONTINUOUS",
-			"lineweight": -3,
-			"frozen":     false,
-			"locked":     false,
-			"plot":       true,
+			"linetype":   lt,
+			"lineweight": lw,
+			"frozen":     lc.Frozen,
+			"locked":     lc.Locked,
+			"plot":       !lc.NoPlot,
 			"handle":     fmt.Sprintf("%X", handle),
 		}); err != nil {
 			return err
@@ -473,6 +516,7 @@ func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) e
 
 	// 实体：逐个序列化。成功产出数据行的计 by_kind，否则计 skipped。
 	stats := map[string]int64{}
+	var serialized, skippedTotal int64
 	for _, ent := range doc.ModelSpace {
 		if isTchEntity(ent) {
 			tchCount++
@@ -488,6 +532,7 @@ func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) e
 				if err := w.line(row); err != nil {
 					return err
 				}
+				serialized++
 			}
 			continue
 		}
@@ -496,12 +541,14 @@ func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) e
 		if row == nil {
 			// 未实现序列化的实体类型：记为 skipped，不产出数据行。
 			stats["skipped_"+kind]++
+			skippedTotal++
 			continue
 		}
 		stats[kind]++
 		if err := w.line(row); err != nil {
 			return err
 		}
+		serialized++
 	}
 	// 天正/代理对象统计（供主进程提示或诊断）。
 	if proxyCount > 0 {
@@ -536,11 +583,13 @@ func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) e
 	}
 
 	statsRow := map[string]any{
-		"type":     "stats",
-		"entities": int64(len(doc.ModelSpace)),
-		"texts":    int64(len(doc.Texts())),
-		"by_kind":  stats,
-		"by_layer": layerCounts(doc),
+		"type":       "stats",
+		"entities":   int64(len(doc.ModelSpace)),
+		"serialized": serialized,
+		"skipped":    skippedTotal,
+		"texts":      int64(len(doc.Texts())),
+		"by_kind":    stats,
+		"by_layer":   layerCounts(doc),
 	}
 	if len(tchClasses) > 0 {
 		statsRow["tch_classes"] = tchClasses
@@ -574,7 +623,69 @@ func vertexIndex(doc *cad.Document) (map[uint64]*entity.EntVertex2d, map[uint64]
 }
 
 // entityLine 把单个实体序列化为协议行；不支持的实体返回 nil（上层记为 skipped）。
+// 在原有行上补上解析后的实体自身颜色 color（BYLAYER/BYBLOCK 或无显式颜色时省略，
+// 由主程序回落图层色）。
 func entityLine(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.EntVertex2d, v3 map[uint64]*entity.EntVertex3d, doc *cad.Document) map[string]any {
+	row := entityLineRaw(ent, layerIndex, v2, v3, doc)
+	if row == nil {
+		return nil
+	}
+	if base, ok := ent.(entity.EntityCommon); ok {
+		c := base.Common()
+		if rgb, ok := entityRGB(c.Color); ok {
+			row["color"] = []int{rgb[0], rgb[1], rgb[2]}
+		}
+		if lw, ok := entityLineweight(c); ok {
+			row["lineweight"] = lw
+		}
+		if lt := c.LtypeName; lt != "" && !strings.EqualFold(lt, "BYLAYER") && !strings.EqualFold(lt, "BYBLOCK") {
+			row["linetype"] = lt
+		}
+	}
+	return row
+}
+
+// dwgLineweightTable DWG 内联线宽枚举（0..23 → 1/100 mm）。
+var dwgLineweightTable = [...]int16{0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158, 200, 211}
+
+// entityLineweight 取实体显式线宽（1/100 mm，>0）。
+// DXF 路径：BaseEntity.Linewt（370 组码原值）；DWG 路径：公共头 RC 枚举。
+// BYLAYER/BYBLOCK/默认/0 不输出，由主程序回落图层线宽。
+func entityLineweight(c *entity.BaseEntity) (int16, bool) {
+	if c.Linewt > 0 {
+		return c.Linewt, true
+	}
+	if c.Linewt == 0 && c.Head != nil {
+		lw := c.Head.Linewt
+		if lw > 0 && lw < uint16(len(dwgLineweightTable)) {
+			if v := dwgLineweightTable[lw]; v > 0 {
+				return v, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// entityRGB 解析实体颜色：真彩色优先，其次 ACI 索引。
+// ACI 256=BYLAYER、0=BYBLOCK，返回 false 交给图层/块回落。
+func entityRGB(col entity.EntColor) ([3]int, bool) {
+	if col.HasTrue {
+		r, g, b := drawing.SplitTrueColor(col.TrueColor & 0x00FFFFFF)
+		return [3]int{int(r), int(g), int(b)}, true
+	}
+	if col.HasIndex {
+		idx := col.Index
+		if idx == 0 || idx == 256 {
+			return [3]int{}, false
+		}
+		if r, g, b, ok := drawing.AciColor(idx, true); ok {
+			return [3]int{int(r), int(g), int(b)}, true
+		}
+	}
+	return [3]int{}, false
+}
+
+func entityLineRaw(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.EntVertex2d, v3 map[uint64]*entity.EntVertex3d, doc *cad.Document) map[string]any {
 	base, ok := ent.(entity.EntityCommon)
 	if !ok {
 		return nil
@@ -639,6 +750,7 @@ func entityLine(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.EntVer
 			"text": fixText(drawing.StripMTextFormat(e.Text)),
 			"at":   []float64{e.Insertion.X, e.Insertion.Y},
 			"h":    e.TextHeight, "rot": math.Atan2(e.XAxisDir.Y, e.XAxisDir.X), "style": "",
+			"attach": e.Attachment,
 		}
 	case *entity.EntSpline:
 		pts := make([][]float64, 0, len(e.ControlPoints)+len(e.FitPoints))
@@ -698,6 +810,7 @@ func entityLine(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.EntVer
 		return map[string]any{
 			"type": "entity", "kind": "hatch", "layer": layer, "handle": fmt.Sprintf("%X", c.Handle),
 			"solid": e.SolidFill, "loops": loops,
+			"pattern": fixText(e.Name), "angle": e.Angle, "scale": e.ScaleSpacing,
 		}
 	case *entity.EntLeader:
 		pts := make([][]float64, 0, len(e.Points))

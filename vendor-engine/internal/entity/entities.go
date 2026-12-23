@@ -854,6 +854,8 @@ func EntityBase(ent any) *BaseEntity {
 type BaseEntity struct {
 	Handle        uint64
 	Color         EntColor
+	LtypeName     string // 实体线型名（DXF 组码 6；空=未指定/BYLAYER）
+	Linewt        int16  // 实体线宽（1/100 mm；-1 BYLAYER、-2 BYBLOCK、-3 默认、0 未指定）
 	Layer         uint64
 	Owner         uint64
 	Mode          uint8             // 原始 entmode：0=块内（有 owner）1=图纸空间 2=模型空间 3=其他

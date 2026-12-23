@@ -720,7 +720,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "cv-app"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "cv-core",
  "cv-engine",
@@ -737,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "cv-cli"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "cv-core",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "cv-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "cv-engine"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "cv-core",
  "serde",
@@ -764,29 +764,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "cv-export"
-version = "0.1.0"
-dependencies = [
- "cv-core",
-]
-
-[[package]]
 name = "cv-measure"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "cv-core",
 ]
 
 [[package]]
 name = "cv-render"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "cv-core",
 ]
 
 [[package]]
 name = "cv-scene"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "cv-core",
  "serde",
@@ -795,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "cv-search"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "cv-core",
 ]

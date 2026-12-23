@@ -110,13 +110,17 @@ impl Runtime {
         cfg
     }
 
-    pub fn save_config(&self, cfg: &Config) {
+    pub fn save_config(&self, cfg: &Config) -> Result<(), String> {
         let path = self.data_dir.join("cadview.toml");
         let text = format!(
             "dark = {}\nshow_layers = {}\nshow_info = {}\nwidth = {:.0}\nheight = {:.0}\n",
             cfg.dark, cfg.show_layers, cfg.show_info, cfg.width, cfg.height
         );
-        let _ = fs::write(path, text);
+        atomic_write(&path, &text).map_err(|e| {
+            let msg = format!("保存配置失败：{}: {e}", path.display());
+            self.log(&msg);
+            msg
+        })
     }
 
     /// 读取最近打开列表（data/recent.txt，一行一个绝对路径）。
@@ -141,7 +145,9 @@ impl Runtime {
         list.insert(0, entry);
         list.truncate(10);
         let path = self.data_dir.join("recent.txt");
-        let _ = fs::write(&path, list.join("\n"));
+        if let Err(e) = atomic_write(&path, &list.join("\n")) {
+            self.log(&format!("保存最近文件失败：{}: {e}", path.display()));
+        }
         list
     }
 
@@ -152,12 +158,40 @@ impl Runtime {
 
     pub fn log(&self, msg: &str) {
         let line = format!("[{}] {}\n", time_stamp(), msg);
+        // 单文件上限 5 MB：超限先轮转为 .old 再重开（按天文件 + 单文件轮转）。
+        const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+        if let Ok(meta) = fs::metadata(&self.log_file) {
+            if meta.len() > MAX_LOG_BYTES {
+                let old = self.log_file.with_extension("log.old");
+                if fs::rename(&self.log_file, &old).is_err() {
+                    let _ = fs::remove_file(&self.log_file);
+                }
+            }
+        }
+        let path = if self.log_file.exists() {
+            self.log_file.clone()
+        } else {
+            self.log_file.clone()
+        };
         if let Ok(mut f) = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&self.log_file)
+            .open(&path)
         {
             let _ = f.write_all(line.as_bytes());
+        }
+    }
+}
+
+/// 同目录 .tmp + rename 原子写，避免半截文件。
+fn atomic_write(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text)?;
+    match fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let _ = fs::remove_file(path);
+            fs::rename(&tmp, path)
         }
     }
 }

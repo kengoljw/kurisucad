@@ -76,7 +76,8 @@ impl Xform {
 pub fn scene_bounds(scene: &Scene) -> ([f64; 2], [f64; 2]) {
     let (min, max) = (scene.meta.extmin, scene.meta.extmax);
     let invalid = !(min[0].is_finite() && min[1].is_finite() && max[0].is_finite() && max[1].is_finite())
-        || (max[0] <= min[0] && max[1] <= min[1]);
+        || max[0] <= min[0]
+        || max[1] <= min[1];
     if invalid {
         return ([0.0, 0.0], [1.0, 1.0]);
     }
@@ -329,6 +330,71 @@ pub fn transform_polyline(pts: &[[f64; 2]], xf: &Xform) -> Vec<[f64; 2]> {
     pts.iter().map(|p| xf.apply(*p)).collect()
 }
 
+/// 线宽（1/100 mm）→ 屏幕像素档位：默认/细线 1px，中等（0.35–0.60 mm）2px，粗线 3px。
+pub fn lineweight_px(lw_hundredths_mm: f32) -> f32 {
+    if lw_hundredths_mm <= 35.0 {
+        1.0
+    } else if lw_hundredths_mm <= 60.0 {
+        2.0
+    } else {
+        3.0
+    }
+}
+
+/// 按线型名返回标准虚线 pattern（acadiso，单位 mm：正=实线，负=空白）。
+/// CONTINUOUS / 空名返回 None（实线）；未识别的自定义线型按 DASHED 处理。
+pub fn linetype_pattern(name: &str) -> Option<Vec<f32>> {
+    let up = name.trim().to_ascii_uppercase();
+    if up.is_empty() || up == "BYLAYER" || up == "BYBLOCK" {
+        return None;
+    }
+    // 去掉尾部的比例数字（如 DASHED2 / HIDDEN2）后再匹配。
+    let base = up.trim_end_matches(|c: char| c.is_ascii_digit());
+    if base == "CONTINUOUS" || base == "CONTINOUS" || base == "SOLID" {
+        return None;
+    }
+    let pat: &[f32] = match base {
+        "HIDDEN" => &[6.35, -3.175],
+        "CENTER" => &[50.8, -12.7, 12.7, -12.7],
+        "DASHDOT" => &[12.7, -6.35, 0.0, -6.35],
+        "DOT" => &[0.0, -6.35],
+        "PHANTOM" => &[63.5, -12.7, 12.7, -12.7, 12.7, -12.7],
+        "DIVIDE" => &[12.7, -6.35, 0.0, -6.35, 0.0, -6.35],
+        "BORDER" => &[12.7, -6.35, 12.7, -6.35],
+        "DASHED" => &[12.7, -6.35],
+        _ => {
+            // 未知自定义线型：显式实线名（含 CONTINUOUS/SOLID）按实线，其余按虚线兜底。
+            if up.contains("CONTINUOUS") || up.contains("CONTINOUS") || up.contains("SOLID") {
+                return None;
+            }
+            &[12.7, -6.35]
+        }
+    };
+    Some(pat.to_vec())
+}
+
+/// 把世界单位（mm）的 pattern 换算为屏幕像素：随缩放缩放，并做可见性钳制——
+/// 周期小于 6px 时整体放大到 6px（否则远看会糊成灰线/实线），单段上限 80px。
+pub fn dash_px(pattern: &[f32], scale: f64) -> Vec<f32> {
+    let s = scale.max(0.0) as f32;
+    let mut px: Vec<f32> = pattern
+        .iter()
+        .map(|v| {
+            let a = v.abs() * s;
+            let signed = if *v < 0.0 { -a } else { a };
+            signed.clamp(-80.0, 80.0)
+        })
+        .collect();
+    let period: f32 = px.iter().map(|v| v.abs()).sum();
+    if period > 1e-6 && period < 6.0 {
+        let k = 6.0 / period;
+        for v in &mut px {
+            *v = (*v * k).clamp(-80.0, 80.0);
+        }
+    }
+    px
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,6 +456,8 @@ mod tests {
             handle: 1,
             layer: 0,
             color: None,
+            linetype: None,
+            lineweight: None,
             kind: EntityKind::Line {
                 p1: [0.0, 0.0],
                 p2: [1.0, 1.0],
@@ -398,5 +466,45 @@ mod tests {
         let polys = entity_polylines(&e, 1.0);
         assert_eq!(polys.len(), 1);
         assert_eq!(polys[0], vec![[0.0, 0.0], [1.0, 1.0]]);
+    }
+
+    #[test]
+    fn fit_view_handles_degenerate_single_axis() {
+        let mut scene = Scene::default();
+        scene.meta.extmin = [0.0, 0.0];
+        scene.meta.extmax = [0.0, 100.0];
+        let v = fit_view(&scene, [800.0, 600.0]);
+        assert!(v.scale.is_finite() && v.scale > 0.0);
+        let _ = [v.center[0] + v.center[1]];
+    }
+
+    #[test]
+    fn lineweight_maps_to_three_tiers() {
+        assert_eq!(lineweight_px(-3.0), 1.0);
+        assert_eq!(lineweight_px(25.0), 1.0);
+        assert_eq!(lineweight_px(50.0), 2.0);
+        assert_eq!(lineweight_px(100.0), 3.0);
+    }
+
+    #[test]
+    fn linetype_patterns_and_fallback() {
+        assert!(linetype_pattern("CONTINUOUS").is_none());
+        assert!(linetype_pattern("byLayer").is_none());
+        assert!(linetype_pattern("DASHED").is_some());
+        assert!(linetype_pattern("HIDDEN").is_some());
+        assert!(linetype_pattern("自定义线型").is_some());
+    }
+
+    #[test]
+    fn dash_px_scales_and_clamps() {
+        let p = linetype_pattern("DASHED").unwrap();
+        // 缩放到很大时单段不超过 80px
+        let big = dash_px(&p, 100.0);
+        assert!(big.iter().all(|v| v.abs() <= 80.0));
+        // 缩放到很小时周期至少放大到 6px
+        let small = dash_px(&p, 0.001);
+        let period: f32 = small.iter().map(|v| v.abs()).sum();
+        assert!(period >= 6.0 - 1e-4, "period={period}");
+        assert!((small[0]).abs() > 0.0 && small[1] < 0.0);
     }
 }

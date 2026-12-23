@@ -71,7 +71,14 @@ pub struct Sheet {
 /// 实体统计。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Stats {
+    /// 模型空间实体总数（含被跳过/未支持的类型）。
     pub entities: u64,
+    /// 实际输出的实体行数（判空图用，防“全跳过静默空图”）。
+    #[serde(default)]
+    pub serialized: u64,
+    /// 未支持/被跳过的实体数。
+    #[serde(default)]
+    pub skipped: u64,
     pub texts: u64,
     #[serde(default)]
     pub by_kind: BTreeMap<String, i64>,
@@ -84,6 +91,10 @@ pub struct Stats {
     pub proxy_entities: i64,
     #[serde(default)]
     pub proxy_rendered: i64,
+}
+
+fn default_mtext_attach() -> u16 {
+    1
 }
 
 /// 图元几何。字段与侧车 `scene.ndjson` 的 entity 行一一对应。
@@ -126,6 +137,9 @@ pub enum EntityKind {
         at: [f64; 2],
         h: f64,
         rot: f64,
+        /// 附着点（1-9：上/中/下 × 左/中/右，默认 1 左上）。
+        #[serde(default = "default_mtext_attach")]
+        attach: u16,
     },
     Spline {
         closed: bool,
@@ -147,6 +161,12 @@ pub enum EntityKind {
     /// 图案/实心填充：一组闭合边界环。
     Hatch {
         solid: bool,
+        #[serde(default)]
+        pattern: String,
+        #[serde(default)]
+        angle: f64,
+        #[serde(default)]
+        scale: f64,
         loops: Vec<Vec<[f64; 2]>>,
     },
 }
@@ -160,6 +180,12 @@ pub struct Entity {
     /// 实体真彩覆盖色（代理图形等可选携带）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<[u8; 3]>,
+    /// 实体线型名覆盖（缺省/ByLayer/ByBlock 不携带，回落图层线型）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linetype: Option<String>,
+    /// 实体线宽覆盖（1/100 mm；缺省或 <=0 回落图层线宽）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineweight: Option<f32>,
     pub kind: EntityKind,
 }
 

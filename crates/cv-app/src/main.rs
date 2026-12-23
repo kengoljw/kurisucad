@@ -71,7 +71,7 @@ fn main() -> eframe::Result<()> {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    eframe::run_native(
+    let res = eframe::run_native(
         APP_NAME,
         options,
         Box::new(move |cc| {
@@ -84,7 +84,9 @@ fn main() -> eframe::Result<()> {
                 cc.egui_ctx.clone(),
             )))
         }),
-    )
+    );
+    instance::cleanup_token();
+    res
 }
 
 /// 加载系统中文 TrueType 字体（不内嵌字体，控制体积）。找不到则用 egui 默认字体。
@@ -116,26 +118,33 @@ fn setup_cjk_font(ctx: &egui::Context) {
 }
 
 /// 应用图标（与 kurisuPDF 同一设计语言：渐变圆角方块 + 白色粗体等宽字母）。
+/// 内嵌图标只解码一次，窗口图标与纹理共用同一份 RGBA。
+fn icon_rgba() -> Option<&'static (Vec<u8>, u32, u32)> {
+    static ICON: std::sync::OnceLock<Option<(Vec<u8>, u32, u32)>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        let img = image::load_from_memory(include_bytes!("../../../assets/icon.png"))
+            .ok()?
+            .to_rgba8();
+        let (w, h) = img.dimensions();
+        Some((img.into_raw(), w, h))
+    })
+    .as_ref()
+}
+
 fn app_icon() -> Option<egui::IconData> {
-    let img = image::load_from_memory(include_bytes!("../../../assets/icon.png"))
-        .ok()?
-        .to_rgba8();
-    let (w, h) = img.dimensions();
+    let (rgba, w, h) = icon_rgba()?;
     Some(egui::IconData {
-        rgba: img.into_raw(),
-        width: w,
-        height: h,
+        rgba: rgba.clone(),
+        width: *w,
+        height: *h,
     })
 }
 
 fn load_icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let img = image::load_from_memory(include_bytes!("../../../assets/icon.png"))
-        .ok()?
-        .to_rgba8();
-    let (w, h) = img.dimensions();
+    let (rgba, w, h) = icon_rgba()?;
     let color = egui::ColorImage::from_rgba_unmultiplied(
-        [w as usize, h as usize],
-        &img.into_raw(),
+        [*w as usize, *h as usize],
+        rgba,
     );
     Some(ctx.load_texture("app_icon", color, egui::TextureOptions::LINEAR))
 }
@@ -268,14 +277,19 @@ impl CadviewApp {
         app
     }
 
-    fn save_cfg(&self) {
-        self.rt.save_config(&runtime::Config {
+    fn save_cfg(&mut self) {
+        let cfg = runtime::Config {
             dark: self.dark,
             show_layers: self.show_layers,
             show_info: self.show_info,
             width: self.win_size.0,
             height: self.win_size.1,
-        });
+        };
+        if let Err(e) = self.rt.save_config(&cfg) {
+            if self.error.is_none() {
+                self.error = Some(e);
+            }
+        }
     }
 
     fn toggle_theme(&mut self) {
@@ -463,9 +477,18 @@ impl CadviewApp {
                 match msg.res {
                     Ok((scene, flat)) => {
                         let n = scene.entities.len();
+                        let truncated = flat.truncated;
+                        let bad_inserts = flat.bad_inserts;
                         let loaded_path = msg.path.clone();
                         let main_sheet = pick_main_sheet(&scene, &flat);
-                        self.layers_visible = vec![true; scene.layers.len().max(1)];
+                        self.layers_visible = {
+                            let mut v: Vec<bool> =
+                                scene.layers.iter().map(|l| !l.frozen).collect();
+                            if v.is_empty() {
+                                v.push(true);
+                            }
+                            v
+                        };
                         self.flat = Some(flat);
                         self.scene = Some(scene);
                         self.file = Some(msg.path);
@@ -483,7 +506,18 @@ impl CadviewApp {
                                 name.to_string_lossy()
                             )));
                         }
-                        self.status = format!("已加载 {n} 个实体");
+                        self.status = if truncated > 0 {
+                            format!("已加载 {n} 个实体（{truncated} 个嵌套块引用超过深度已截断）")
+                        } else if bad_inserts > 0 {
+                            format!("已加载 {n} 个实体（{bad_inserts} 个块引用句柄无效已跳过）")
+                        } else {
+                            format!("已加载 {n} 个实体")
+                        };
+                        if truncated > 0 || bad_inserts > 0 {
+                            self.rt.log(&format!(
+                                "展平提示：截断块引用 {truncated}，无效块句柄 {bad_inserts}"
+                            ));
+                        }
                         self.rt.log(&format!(
                             "解析成功 {} 实体={} 文本={}",
                             loaded_path.display(),
@@ -520,13 +554,36 @@ impl CadviewApp {
     }
 
     fn run_search(&mut self) {
-        if let Some(scene) = &self.scene {
-            self.search_hits = cv_search::search(&scene.texts, &self.search_query);
-            self.search_current = 0;
-            if let Some(hit) = self.search_hits.first() {
-                if let Some(t) = scene.texts.get(hit.text_index) {
-                    self.view.center = t.at;
-                }
+        // 搜索索引改扫展平后的全部文字：块内文字与块属性（ATTRIB）也能搜到。
+        let hits = match &self.flat {
+            Some(flat) => {
+                let texts: Vec<cv_core::Text> =
+                    flat.texts.iter().map(|ft| ft.text.clone()).collect();
+                cv_search::search(&texts, &self.search_query)
+            }
+            None => Vec::new(),
+        };
+        self.search_hits = hits;
+        self.search_current = 0;
+        let idx = self.search_hits.first().map(|h| h.text_index);
+        let target = idx.and_then(|i| {
+            self.flat
+                .as_ref()
+                .and_then(|f| f.texts.get(i))
+                .map(|ft| ft.text.clone())
+        });
+        if let Some(t) = target {
+            self.focus_on_text(&t);
+        }
+    }
+
+    /// 把视图对准某条文字：必要时放大到文字可读（高度约 16px）。
+    fn focus_on_text(&mut self, t: &cv_core::Text) {
+        self.view.center = t.at;
+        if t.height > 0.0 {
+            let min_scale = (16.0 / t.height).min(1e6);
+            if self.view.scale < min_scale {
+                self.view.scale = min_scale;
             }
         }
     }
@@ -539,10 +596,14 @@ impl CadviewApp {
         let cur = self.search_current as isize;
         let next = ((cur + delta) % n as isize + n as isize) % n as isize;
         self.search_current = next as usize;
-        if let (Some(scene), Some(hit)) = (&self.scene, self.search_hits.get(self.search_current)) {
-            if let Some(t) = scene.texts.get(hit.text_index) {
-                self.view.center = t.at;
-            }
+        let hit_index = self.search_hits[self.search_current].text_index;
+        let target = self
+            .flat
+            .as_ref()
+            .and_then(|f| f.texts.get(hit_index))
+            .map(|ft| ft.text.clone());
+        if let Some(t) = target {
+            self.focus_on_text(&t);
         }
     }
 
@@ -674,8 +735,18 @@ fn load_scene(path: &Path) -> Result<(Scene, flatten::FlatScene), String> {
         .map_err(|e| e.to_string())?;
     let text = std::fs::read_to_string(&out).map_err(|e| format!("读取场景失败：{e}"))?;
     let scene = cv_scene::parse_scene(&text).map_err(|e| format!("场景格式错误：{e}"))?;
-    if scene.stats.entities == 0 && scene.entities.is_empty() {
-        return Err("这张图纸没有可显示的实体".to_string());
+    // 读完即删临时场景文件（图纸文字不留在临时目录）。
+    let _ = std::fs::remove_file(&out);
+    let _ = std::fs::remove_dir(&tmp);
+    if scene.stats.serialized == 0 && scene.entities.is_empty() {
+        return Err(if scene.stats.skipped > 0 {
+            format!(
+                "这张图纸没有可显示的实体（{} 个实体类型暂不支持）",
+                scene.stats.skipped
+            )
+        } else {
+            "这张图纸没有可显示的实体".to_string()
+        });
     }
     let flat = flatten::flatten(&scene);
     Ok((scene, flat))
@@ -856,6 +927,25 @@ impl eframe::App for CadviewApp {
                         .clicked()
                     {
                         self.start_open_dialog(&ctx);
+                    }
+                    if !self.recent.is_empty() {
+                        let recent = self.recent.clone();
+                        let mut picked: Option<PathBuf> = None;
+                        ui.menu_button("最近", |ui| {
+                            for p in &recent {
+                                let name = std::path::Path::new(p)
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or(p);
+                                if ui.button(format!("{name}    {p}")).clicked() {
+                                    picked = Some(PathBuf::from(p));
+                                    ui.close();
+                                }
+                            }
+                        });
+                        if let Some(p) = picked {
+                            self.start_load(p, &ctx);
+                        }
                     }
                     if icons::button(
                         ui,
@@ -1104,6 +1194,35 @@ impl eframe::App for CadviewApp {
                                 "含天正对象，请导 T3 或 DXF",
                             );
                         }
+                        if scene.stats.skipped > 0 {
+                            let types: Vec<&str> = scene
+                                .stats
+                                .by_kind
+                                .iter()
+                                .filter(|(k, v)| k.starts_with("skipped_") && **v > 0)
+                                .map(|(k, _)| k.trim_start_matches("skipped_"))
+                                .collect();
+                            let tip = if types.is_empty() {
+                                String::new()
+                            } else {
+                                format!("（类型：{}）", types.join("、"))
+                            };
+                            let txt = format!(
+                                "已跳过 {} 个实体类型暂不支持{}",
+                                scene.stats.skipped, tip
+                            );
+                            let resp = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(txt)
+                                        .size(12.0)
+                                        .color(ui.visuals().warn_fg_color),
+                                )
+                                .sense(egui::Sense::click()),
+                            );
+                            if resp.clicked() {
+                                self.show_info = true;
+                            }
+                        }
                         if self.measure_kind == 1 && self.measure_pts.len() == 2 {
                             let d = cv_measure::distance(self.measure_pts[0], self.measure_pts[1]);
                             ui.colored_label(
@@ -1277,10 +1396,23 @@ impl eframe::App for CadviewApp {
                                     });
                                     ui.end_row();
                                     ui.label("单位");
-                                    ui.label(&scene.meta.units);
+                                    let unit_disp: &str = match scene.meta.units.as_str() {
+                                        "" | "unit" => "未声明",
+                                        "mm" => "毫米 (mm)",
+                                        "m" => "米 (m)",
+                                        "inch" | "in" => "英寸 (in)",
+                                        other => other,
+                                    };
+                                    ui.label(unit_disp);
                                     ui.end_row();
                                     ui.label("实体数");
                                     ui.label(scene.stats.entities.to_string());
+                                    ui.end_row();
+                                    ui.label("已画 / 跳过");
+                                    ui.label(format!(
+                                        "{} / {}",
+                                        scene.stats.serialized, scene.stats.skipped
+                                    ));
                                     ui.end_row();
                                     ui.label("文本数");
                                     ui.label(scene.stats.texts.to_string());
@@ -1518,7 +1650,6 @@ impl eframe::App for CadviewApp {
                 let clip_painter = painter.with_clip_rect(rect);
                 let center = rect.center();
                 let view = self.view;
-                let stroke_w = 1.0_f32;
                 let cull = rect.expand(8.0);
 
                 // 实心填充（HATCH solid）：先画填充，再画线
@@ -1586,7 +1717,20 @@ impl eframe::App for CadviewApp {
                     if bbox.width() < 0.5 && bbox.height() < 0.5 {
                         continue;
                     }
-                    clip_painter.add(egui::Shape::line(screen, Stroke::new(stroke_w, color)));
+                    let layer = scene.layers.get(pl.layer as usize);
+                    let lt_name = pl
+                        .linetype
+                        .as_deref()
+                        .unwrap_or_else(|| layer.map(|l| l.linetype.as_str()).unwrap_or("CONTINUOUS"));
+                    let lw = pl
+                        .lineweight
+                        .filter(|v| *v > 0.0)
+                        .or_else(|| layer.map(|l| l.lineweight).filter(|v| *v > 0.0))
+                        .unwrap_or(-3.0);
+                    let w = cv_render::lineweight_px(lw);
+                    let dash = cv_render::linetype_pattern(lt_name)
+                        .map(|p| cv_render::dash_px(&p, view.scale));
+                    draw_polyline(&clip_painter, &screen, color, w, dash.as_deref());
                 }
 
                 // 点
@@ -1620,23 +1764,45 @@ impl eframe::App for CadviewApp {
 
                 // 查找命中高亮
                 for (i, hit) in self.search_hits.iter().enumerate() {
-                    if let Some(t) = scene.texts.get(hit.text_index) {
+                    if let Some(t) = flat.texts.get(hit.text_index).map(|ft| &ft.text) {
                         let s = view.world_to_screen(t.at);
                         let p = center + Vec2::new(s[0], s[1]);
-                        let h = ((t.height * view.scale) as f32).clamp(8.0, 60.0);
+                        let size = (t.height * view.scale) as f32;
+                        let h = size.clamp(8.0, 60.0);
+                        // 按文本实际字符数估宽，并跟随旋转与对齐/valign
+                        let chars = t.text.chars().count().max(1) as f32;
+                        let w_px = (chars * size * 0.62).clamp(16.0, 4000.0);
+                        let (x0, x1) = match t.halign {
+                            1 => (-w_px / 2.0, w_px / 2.0),
+                            2 => (-w_px, 0.0),
+                            _ => (0.0, w_px),
+                        };
+                        let (y0, y1) = match t.valign {
+                            3 => (-h, 0.0),
+                            2 => (-h / 2.0, h / 2.0),
+                            _ => (-h, 0.0),
+                        };
+                        let ang = -(t.rotation as f32);
+                        let (sa, ca) = ang.sin_cos();
+                        let rot = |x: f32, y: f32| -> Pos2 {
+                            p + Vec2::new(x * ca - y * sa, x * sa + y * ca)
+                        };
+                        let corners = vec![
+                            rot(x0, y0),
+                            rot(x1, y0),
+                            rot(x1, y1),
+                            rot(x0, y1),
+                        ];
                         let col = if i == self.search_current {
                             Color32::from_rgba_unmultiplied(255, 120, 0, 80)
                         } else {
                             Color32::from_rgba_unmultiplied(255, 200, 0, 50)
                         };
-                        clip_painter.rect_filled(
-                            Rect::from_min_size(
-                                p - Vec2::new(2.0, h),
-                                Vec2::new((h * 0.8).max(16.0), h),
-                            ),
-                            2.0,
+                        clip_painter.add(egui::Shape::convex_polygon(
+                            corners,
                             col,
-                        );
+                            Stroke::NONE,
+                        ));
                     }
                 }
 
@@ -1730,10 +1896,8 @@ impl eframe::App for CadviewApp {
                         if self.measure_pts.len() >= 3 {
                             let len = cv_measure::polyline_length(&self.measure_pts, true);
                             let area = cv_measure::polygon_area(&self.measure_pts);
-                            let n = self.measure_pts.len() as f64;
-                            let cx = self.measure_pts.iter().map(|p| p[0]).sum::<f64>() / n;
-                            let cy = self.measure_pts.iter().map(|p| p[1]).sum::<f64>() / n;
-                            let s = view.world_to_screen([cx, cy]);
+                            let c = cv_measure::polygon_centroid(&self.measure_pts);
+                            let s = view.world_to_screen(c);
                             let p = center + Vec2::new(s[0], s[1]);
                             clip_painter.text(
                                 p,
@@ -1857,6 +2021,57 @@ impl CadviewApp {
 }
 
 /// 多图框/多簇图纸：按图元落点数量选出主体图框（初始取景用）。
+/// 画一条屏幕折线：dash 为像素长度 pattern（正=实段，负=空段；None 为实线）。
+fn draw_polyline(
+    painter: &egui::Painter,
+    screen: &[Pos2],
+    color: Color32,
+    width: f32,
+    dash: Option<&[f32]>,
+) {
+    let Some(pat) = dash else {
+        painter.add(egui::Shape::line(screen.to_vec(), Stroke::new(width, color)));
+        return;
+    };
+    if pat.is_empty() || screen.len() < 2 {
+        return;
+    }
+    // 零长度实段（点线）给最小可见长度，避免死循环。
+    let lens: Vec<f32> = pat
+        .iter()
+        .map(|v| if v.abs() < 0.5 { 1.0 } else { v.abs() })
+        .collect();
+    let mut idx = 0usize;
+    let mut remaining = lens[0];
+    for seg in screen.windows(2) {
+        let a = seg[0];
+        let b = seg[1];
+        let d = b - a;
+        let len = d.length();
+        if len <= 1e-6 {
+            continue;
+        }
+        let dir = d / len;
+        let mut t = 0.0f32;
+        let mut guard = 0usize;
+        while t < len - 1e-4 && guard < 100_000 {
+            guard += 1;
+            let step = remaining.min(len - t);
+            if pat[idx % pat.len()] >= 0.0 {
+                let p0 = a + dir * t;
+                let p1 = a + dir * (t + step);
+                painter.line_segment([p0, p1], Stroke::new(width, color));
+            }
+            t += step;
+            remaining -= step;
+            if remaining <= 1e-4 {
+                idx += 1;
+                remaining = lens[idx % lens.len()];
+            }
+        }
+    }
+}
+
 /// 没有图框时返回 None（走全图范围）。
 fn pick_main_sheet(scene: &Scene, flat: &flatten::FlatScene) -> Option<[f64; 4]> {
     if scene.sheets.len() <= 1 {

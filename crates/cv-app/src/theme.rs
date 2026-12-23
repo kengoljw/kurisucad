@@ -1,7 +1,6 @@
 //! 配色：浅栗色主题（默认）+ 深栗色（夜间）。
 //! 只在 `apply()` 里改，界面代码不出现任何具体色值。
 
-#![allow(dead_code)]
 
 use eframe::egui;
 
@@ -142,6 +141,7 @@ fn visuals_dark() -> egui::Visuals {
 }
 
 /// 画布渲染提示块颜色（按主题分支，深色下不能出现亮白贴片）。
+#[cfg(test)]
 pub fn hint_bg(dark: bool) -> egui::Color32 {
     if dark {
         egui::Color32::from_rgba_unmultiplied(0x3A, 0x2C, 0x23, 246)
@@ -150,14 +150,7 @@ pub fn hint_bg(dark: bool) -> egui::Color32 {
     }
 }
 
-pub fn hint_border(dark: bool) -> egui::Color32 {
-    if dark {
-        egui::Color32::from_rgb(0xC8, 0x7A, 0x4E)
-    } else {
-        egui::Color32::from_rgb(190, 122, 96)
-    }
-}
-
+#[cfg(test)]
 pub fn hint_text(dark: bool) -> egui::Color32 {
     if dark {
         egui::Color32::from_rgb(0xF1, 0xE3, 0xD4)
@@ -166,6 +159,7 @@ pub fn hint_text(dark: bool) -> egui::Color32 {
     }
 }
 
+#[cfg(test)]
 pub fn hint_subtext(dark: bool) -> egui::Color32 {
     if dark {
         egui::Color32::from_rgb(0xC2, 0xA8, 0x90)
@@ -174,6 +168,7 @@ pub fn hint_subtext(dark: bool) -> egui::Color32 {
     }
 }
 
+#[cfg(test)]
 pub fn spinner_bg(dark: bool) -> egui::Color32 {
     if dark {
         egui::Color32::from_rgb(0x2C, 0x20, 0x1A)
@@ -182,6 +177,7 @@ pub fn spinner_bg(dark: bool) -> egui::Color32 {
     }
 }
 
+#[cfg(test)]
 pub fn region_hint_bg(dark: bool) -> egui::Color32 {
     if dark {
         egui::Color32::from_rgba_unmultiplied(0x3A, 0x2C, 0x23, 230)
@@ -190,6 +186,7 @@ pub fn region_hint_bg(dark: bool) -> egui::Color32 {
     }
 }
 
+#[cfg(test)]
 pub fn region_hint_text(dark: bool) -> egui::Color32 {
     if dark {
         egui::Color32::from_rgb(0xE8, 0xD6, 0xB8)
@@ -198,6 +195,7 @@ pub fn region_hint_text(dark: bool) -> egui::Color32 {
     }
 }
 
+#[cfg(test)]
 pub fn error_bg(dark: bool) -> egui::Color32 {
     if dark {
         egui::Color32::from_rgba_unmultiplied(0x2C, 0x20, 0x1A, 230)
@@ -206,6 +204,7 @@ pub fn error_bg(dark: bool) -> egui::Color32 {
     }
 }
 
+#[cfg(test)]
 pub fn error_text(dark: bool) -> egui::Color32 {
     if dark {
         egui::Color32::from_rgb(0xFF, 0xB0, 0xA6)

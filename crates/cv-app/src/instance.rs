@@ -15,6 +15,14 @@ pub enum Outcome {
     Unavailable,
 }
 
+/// 退出时清理握手 token 文件（仅服务端调用）。
+pub fn cleanup_token() {
+    #[cfg(windows)]
+    {
+        let _ = std::fs::remove_file(imp::token_path_for_cleanup());
+    }
+}
+
 /// 尝试建立单实例；`forward_path` 是二次启动时转交给已有实例的文件路径。
 pub fn acquire(forward_path: Option<&str>) -> Outcome {
     #[cfg(windows)]
@@ -62,6 +70,7 @@ mod imp {
         fn CloseHandle(h: Handle) -> i32;
         fn WaitNamedPipeW(name: *const u16, timeout: u32) -> i32;
         fn ProcessIdToSessionId(pid: u32, sid: *mut u32) -> i32;
+        fn LocalFree(h: *mut c_void) -> *mut c_void;
         fn GetCurrentProcessId() -> u32;
         fn CreateFileW(
             name: *const u16,
@@ -91,6 +100,28 @@ mod imp {
         }
         let s = format!("\\\\.\\pipe\\cadview-{sid}");
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn token_path() -> std::path::PathBuf {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("KURISUcad").join("instance.token")
+    }
+
+    pub(super) fn token_path_for_cleanup() -> std::path::PathBuf {
+        token_path()
+    }
+
+    fn random_token() -> String {
+        // 无 rand 依赖：时间纳秒 + 进程号 + 地址熵混合，足够作管道握手的随机 nonce。
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = unsafe { GetCurrentProcessId() } as u128;
+        let mix = t ^ (pid << 32) ^ 0x9E37_79B9_7F4A_7C15u128;
+        format!("{mix:032x}")
     }
 
     fn write_to_existing(name: &[u16], data: &str) -> bool {
@@ -128,15 +159,58 @@ mod imp {
         false
     }
 
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl: *const u16,
+            revision: u32,
+            sd: *mut *mut c_void,
+            size: *mut u32,
+        ) -> i32;
+    }
+
+    /// 构造只允许当前用户（Owner Rights）、SYSTEM 与管理员访问的管道路由 DACL。
+    fn pipe_security_descriptor() -> *mut c_void {
+        // "OW" = Owner Rights（管道属主即当前用户）；限制其它同会话进程写入/连接。
+        let sddl: Vec<u16> = "D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut sd: *mut c_void = std::ptr::null_mut();
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            std::ptr::null_mut()
+        } else {
+            sd
+        }
+    }
+
     pub fn acquire(forward_path: Option<&str>) -> Outcome {
         let name = pipe_name();
         // 先尝试作为客户端连接已有实例（没有文件参数也探测：避免开出第二个空窗口）。
         let probe = forward_path.unwrap_or("");
-        if write_to_existing(&name, probe) {
-            return Outcome::Forwarded;
+        if let Ok(tok) = std::fs::read_to_string(token_path()) {
+            let tok = tok.trim();
+            let msg = format!("{tok}\n{probe}");
+            if !tok.is_empty() && write_to_existing(&name, &msg) {
+                return Outcome::Forwarded;
+            }
         }
 
-        // 没有已有实例：创建管道服务端。
+        // 没有已有实例：生成随机 nonce 写进 token 文件，再建管道服务端（带仅限当前用户的 DACL）。
+        let token = random_token();
+        if let Some(dir) = token_path().parent() {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(token_path(), &token);
+        }
+        let sd = pipe_security_descriptor();
         let h = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
@@ -146,13 +220,19 @@ mod imp {
                 4096,
                 4096,
                 0,
-                std::ptr::null_mut(),
+                sd,
             )
         };
+        if !sd.is_null() {
+            unsafe {
+                LocalFree(sd);
+            }
+        }
         if h == INVALID_HANDLE_VALUE || h.is_null() {
             return Outcome::Unavailable;
         }
         let h_addr = h as usize;
+        let server_token = token;
         let (tx, rx) = channel::<String>();
         std::thread::Builder::new()
             .name("instance-pipe".into())
@@ -183,7 +263,12 @@ mod imp {
                     let s = String::from_utf16_lossy(&u16s)
                         .trim_matches('\0')
                         .to_string();
-                    let _ = tx.send(s);
+                    // 校验 nonce：不是本实例 token 开的消息（同会话其它进程伪造）直接忽略
+                    if let Some((got, payload)) = s.split_once('\n') {
+                        if got == server_token {
+                            let _ = tx.send(payload.to_string());
+                        }
+                    }
                 }
                 unsafe {
                     DisconnectNamedPipe(h);

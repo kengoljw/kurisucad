@@ -72,13 +72,24 @@ pub fn parse_scene(ndjson: &str) -> Result<Scene, ParseError> {
                 scene.layers.push(l);
             }
             "entity" => {
-                let e = parse_entity(&v).map_err(|message| ParseError {
-                    line: i + 1,
-                    message,
-                })?;
+                let e = match parse_entity(&v) {
+                    Ok(e) => e,
+                    // 未知实体 kind：侧车升级新增类型时，旧版主程序跳过该行而不拒绝整张图
+                    Err(message) if message.starts_with("不支持的实体 kind") => continue,
+                    Err(message) => {
+                        return Err(ParseError {
+                            line: i + 1,
+                            message,
+                        })
+                    }
+                };
                 if let EntityKind::Text(ref t) = e.kind {
                     scene.texts.push(t.clone());
-                } else if let EntityKind::MText { ref text, at, h, rot } = e.kind {
+                } else if let EntityKind::MText {
+                    ref text, at, h, rot, attach,
+                } = e.kind
+                {
+                    let (halign, valign) = mtext_align(attach);
                     scene.texts.push(Text {
                         handle: e.handle,
                         layer: e.layer,
@@ -86,8 +97,8 @@ pub fn parse_scene(ndjson: &str) -> Result<Scene, ParseError> {
                         at,
                         height: h,
                         rotation: rot,
-                        halign: 0,
-                        valign: 0,
+                        halign,
+                        valign,
                         style: String::new(),
                     });
                 }
@@ -142,6 +153,19 @@ fn parse_handle(v: &Value) -> u64 {
     }
 }
 
+/// MTEXT 附着点（1-9）→ (halign, valign) 编码（TEXT 口径：h 0 左/1 中/2 右，v 1 下/2 中/3 上）。
+pub fn mtext_align(attach: u16) -> (u16, u16) {
+    let a = if (1..=9).contains(&attach) { attach } else { 1 };
+    let col = (a - 1) % 3; // 0 左 1 中 2 右
+    let row = (a - 1) / 3; // 0 上 1 中 2 下
+    let valign = match row {
+        0 => 3,
+        1 => 2,
+        _ => 1,
+    };
+    (col, valign)
+}
+
 fn parse_entity(v: &Value) -> Result<Entity, String> {
     let handle = parse_handle(v);
     let layer = v.get("layer").and_then(|l| l.as_u64()).unwrap_or(0) as u16;
@@ -191,6 +215,7 @@ fn parse_entity(v: &Value) -> Result<Entity, String> {
                 .and_then(|x| x.as_f64())
                 .unwrap_or(0.0),
             rot: v.get("rot").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            attach: v.get("attach").and_then(|x| x.as_u64()).unwrap_or(1) as u16,
         },
         "spline" => EntityKind::Spline {
             closed: v.get("closed").and_then(|c| c.as_bool()).unwrap_or(false),
@@ -222,6 +247,17 @@ fn parse_entity(v: &Value) -> Result<Entity, String> {
         },
         "hatch" => EntityKind::Hatch {
             solid: v.get("solid").and_then(|x| x.as_bool()).unwrap_or(false),
+            pattern: v
+                .get("pattern")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
+            angle: v.get("angle").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            scale: v
+                .get("scale")
+                .and_then(|x| x.as_f64())
+                .filter(|s| s.is_finite() && *s != 0.0)
+                .unwrap_or(1.0),
             loops: v
                 .get("loops")
                 .and_then(|x| x.as_array())
@@ -248,10 +284,27 @@ fn parse_entity(v: &Value) -> Result<Entity, String> {
                 None
             }
         });
+    let linetype = v
+        .get("linetype")
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim())
+        .filter(|s| {
+            !s.is_empty()
+                && !s.eq_ignore_ascii_case("BYLAYER")
+                && !s.eq_ignore_ascii_case("BYBLOCK")
+        })
+        .map(String::from);
+    let lineweight = v
+        .get("lineweight")
+        .and_then(|x| x.as_f64())
+        .map(|x| x as f32)
+        .filter(|x| *x > 0.0);
     Ok(Entity {
         handle,
         layer,
         color,
+        linetype,
+        lineweight,
         kind,
     })
 }
@@ -340,6 +393,34 @@ mod tests {
         assert_eq!(s.stats.proxy_entities, 2);
         assert_eq!(s.stats.proxy_rendered, 1);
         assert_eq!(s.stats.tch_classes, vec!["TCH_WALL".to_string()]);
+    }
+
+    #[test]
+    fn parses_entity_linetype_and_lineweight() {
+        let ndjson = r#"{"type":"meta","schema":1,"dwg":"AC1027","units":"mm","insunits":4,"extmin":[0,0],"extmax":[100,100]}
+{"type":"entity","kind":"line","layer":0,"handle":"1A","linetype":"DASHED","lineweight":50,"p1":[0,0],"p2":[10,10]}
+{"type":"entity","kind":"line","layer":0,"handle":"1B","linetype":"BYLAYER","lineweight":-1,"p1":[0,0],"p2":[10,10]}
+{"type":"end"}
+"#;
+        let s = parse_scene(ndjson).unwrap();
+        assert_eq!(s.entities[0].linetype.as_deref(), Some("DASHED"));
+        assert_eq!(s.entities[0].lineweight, Some(50.0));
+        assert_eq!(s.entities[1].linetype, None);
+        assert_eq!(s.entities[1].lineweight, None);
+    }
+
+    #[test]
+    fn skips_unknown_entity_kind() {
+        let ndjson = r#"{"type":"meta","schema":1,"dwg":"AC1027","units":"mm","insunits":4,"extmin":[0,0],"extmax":[100,100]}
+{"type":"entity","kind":"line","layer":0,"handle":"1A","p1":[0,0],"p2":[10,10]}
+{"type":"entity","kind":"xline","layer":0,"handle":"1B"}
+{"type":"stats","entities":2,"serialized":1,"skipped":1,"texts":0}
+{"type":"end"}
+"#;
+        let s = parse_scene(ndjson).unwrap();
+        assert_eq!(s.entities.len(), 1);
+        assert_eq!(s.stats.serialized, 1);
+        assert_eq!(s.stats.skipped, 1);
     }
 
     #[test]

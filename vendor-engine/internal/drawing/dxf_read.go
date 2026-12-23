@@ -339,6 +339,19 @@ func (st *DxfState) parseLayerTable() error {
 				lc.TrueColor = uint32(tc) & 0x00FFFFFF
 				lc.HasTrue = lc.TrueColor != 0
 			}
+			if lt := rec.str(6); lt != "" {
+				lc.Linetype = lt
+			}
+			if lw, ok := rec.intVal(370); ok && lw >= 0 && lw <= 211 {
+				lc.Lineweight = int16(lw)
+			}
+			if fl, ok := rec.intVal(70); ok {
+				lc.Frozen = fl&1 != 0
+				lc.Locked = fl&4 != 0
+			}
+			if pl, ok := rec.intVal(290); ok {
+				lc.NoPlot = pl == 0
+			}
 			st.Doc.LayerColors[h] = lc
 		}
 	}
@@ -744,6 +757,25 @@ func (st *DxfState) buildEntity(rec *DxfRec, mode uint8, owner uint64) any {
 
 // dxfBase 公共字段（句柄/图层/颜色/归属）。
 func (st *DxfState) dxfBase(rec *DxfRec, mode uint8, owner uint64) *entity.BaseEntity {
+	base := st.dxfBaseCore(rec, mode, owner)
+	base.Linewt = -3
+	if lt := rec.str(6); lt != "" {
+		base.LtypeName = lt
+	}
+	if lw, ok := rec.intVal(370); ok {
+		v := int16(lw)
+		if v >= -3 && v <= 211 {
+			base.Linewt = v
+		}
+	}
+	return base
+}
+
+func (st *DxfState) dxfBaseCore(rec *DxfRec, mode uint8, owner uint64) *entity.BaseEntity {
+	return st.dxfBaseImpl(rec, mode, owner)
+}
+
+func (st *DxfState) dxfBaseImpl(rec *DxfRec, mode uint8, owner uint64) *entity.BaseEntity {
 	if owner == 0 {
 		if h, ok := rec.hexHandle(330); ok {
 			owner = h
