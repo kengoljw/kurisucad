@@ -58,7 +58,9 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([cfg.width, cfg.height])
         .with_min_inner_size([640.0, 480.0])
         // 标题栏自绘（栗色），窗口边框由 titlebar 模块接管（与 kurisuPDF 一致）
-        .with_decorations(false);
+        .with_decorations(false)
+        // 拖文件进来走自己的 WM_DROPFILES：winit 的 OLE 拖放会在拖曳悬停期间持续重绘
+        .with_drag_and_drop(false);
     if let Some(icon) = app_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -166,6 +168,10 @@ struct CadviewApp {
     load_rx: Option<Receiver<LoadResult>>,
     exporting: bool,
     export_rx: Option<Receiver<ExportResult>>,
+    /// 文件对话框在后台线程弹出（不阻塞当前帧），结果经通道取回。
+    open_dialog_rx: Option<Receiver<Option<PathBuf>>>,
+    export_dialog_rx: Option<Receiver<(&'static str, bool, Option<PathBuf>)>>,
+    view_png_dialog_rx: Option<Receiver<Option<PathBuf>>>,
     instance_rx: Option<Receiver<String>>,
     recent: Vec<String>,
 
@@ -227,6 +233,9 @@ impl CadviewApp {
             load_rx: None,
             exporting: false,
             export_rx: None,
+            open_dialog_rx: None,
+            export_dialog_rx: None,
+            view_png_dialog_rx: None,
             instance_rx,
             recent,
             first_frame_logged: false,
@@ -303,14 +312,34 @@ impl CadviewApp {
         });
     }
 
+    /// 打开图纸对话框（后台线程弹出，完成后经通道交回主线程）。
+    fn start_open_dialog(&mut self, ctx: &egui::Context) {
+        if self.open_dialog_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        self.open_dialog_rx = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .add_filter("CAD 图纸", &["dwg", "dxf"])
+                .pick_file();
+            let _ = tx.send(picked);
+            ctx.request_repaint();
+        });
+    }
+
+    /// 导出格式的保存对话框在后台线程弹出；确定后再启动导出线程。
     fn start_export(&mut self, fmt: &'static str, sheets: bool, ctx: &egui::Context) {
-        let Some(exe) = cv_engine::locate_sidecar() else {
+        if self.exporting || self.export_dialog_rx.is_some() {
+            return;
+        }
+        if cv_engine::locate_sidecar().is_none() {
             self.error = Some("找不到侧车 gocad.exe，无法导出".into());
             return;
-        };
-        let file = match self.file.clone() {
-            Some(f) => f,
-            None => return,
+        }
+        let Some(file) = self.file.clone() else {
+            return;
         };
         let default_name = format!(
             "{}.{fmt}",
@@ -318,16 +347,34 @@ impl CadviewApp {
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| "drawing".into())
         );
-        let out = match rfd::FileDialog::new()
-            .set_file_name(&default_name)
-            .add_filter(fmt.to_uppercase(), &[fmt])
-            .save_file()
-        {
-            Some(p) => p,
-            None => return,
+        let (tx, rx) = channel();
+        self.export_dialog_rx = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let out = rfd::FileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter(fmt.to_uppercase(), &[fmt])
+                .save_file();
+            let _ = tx.send((fmt, sheets, out));
+            ctx.request_repaint();
+        });
+    }
+
+    /// 保存路径已选定：后台线程执行侧车导出。
+    fn begin_export(
+        &mut self,
+        file: PathBuf,
+        out: PathBuf,
+        fmt: &'static str,
+        sheets: bool,
+        ctx: &egui::Context,
+    ) {
+        let Some(exe) = cv_engine::locate_sidecar() else {
+            self.error = Some("找不到侧车 gocad.exe，无法导出".into());
+            return;
         };
         self.exporting = true;
-        self.status = format!("正在导出 {}…", out.display());
+        self.status = format!("正在导出 {} {fmt}…", out.display());
         let (tx, rx) = channel();
         self.export_rx = Some(rx);
         let ctx = ctx.clone();
@@ -346,8 +393,11 @@ impl CadviewApp {
         });
     }
 
-    /// 导出当前视图 PNG（所见即所得）：通过 egui 截屏接口抓取渲染结果。
+    /// 导出当前视图 PNG（所见即所得）：保存对话框在后台线程弹出，确定后经 egui 截屏接口抓取渲染结果。
     fn start_view_png_export(&mut self, ctx: &egui::Context) {
+        if self.view_png_dialog_rx.is_some() {
+            return;
+        }
         let default_name = match &self.file {
             Some(f) => format!(
                 "{}-view.png",
@@ -357,33 +407,55 @@ impl CadviewApp {
             ),
             None => "view.png".to_string(),
         };
-        let out = match rfd::FileDialog::new()
-            .set_file_name(&default_name)
-            .add_filter("PNG", &["png"])
-            .save_file()
-        {
-            Some(p) => p,
-            None => return,
-        };
-        self.status = format!("正在导出当前视图 {}…", out.display());
-        let path = out.clone();
-        ctx.request_screenshot(move |image| {
-            let [w, h] = image.resolution();
-            let mut raw = Vec::with_capacity(w * h * 4);
-            for c in image.pixels() {
-                raw.extend_from_slice(&[c.r(), c.g(), c.b(), c.a()]);
-            }
-            match image::RgbaImage::from_raw(w as u32, h as u32, raw) {
-                Some(img) => {
-                    let _ = img.save(&path);
-                }
-                None => {}
-            }
+        let (tx, rx) = channel();
+        self.view_png_dialog_rx = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let out = rfd::FileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("PNG", &["png"])
+                .save_file();
+            let _ = tx.send(out);
+            ctx.request_repaint();
         });
-        self.rt.log(&format!("导出当前视图 PNG {}", out.display()));
     }
 
     fn poll_background(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.open_dialog_rx {
+            if let Ok(picked) = rx.try_recv() {
+                self.open_dialog_rx = None;
+                if let Some(p) = picked {
+                    self.start_load(p, ctx);
+                }
+            }
+        }
+        if let Some(rx) = &self.export_dialog_rx {
+            if let Ok((fmt, sheets, out)) = rx.try_recv() {
+                self.export_dialog_rx = None;
+                if let (Some(out), Some(file)) = (out, self.file.clone()) {
+                    self.begin_export(file, out, fmt, sheets, ctx);
+                }
+            }
+        }
+        if let Some(rx) = &self.view_png_dialog_rx {
+            if let Ok(picked) = rx.try_recv() {
+                self.view_png_dialog_rx = None;
+                if let Some(path) = picked {
+                    self.status = format!("正在导出当前视图 {}…", path.display());
+                    self.rt.log(&format!("导出当前视图 PNG {}", path.display()));
+                    ctx.request_screenshot(move |image| {
+                        let [w, h] = image.resolution();
+                        let mut raw = Vec::with_capacity(w * h * 4);
+                        for c in image.pixels() {
+                            raw.extend_from_slice(&[c.r(), c.g(), c.b(), c.a()]);
+                        }
+                        if let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, raw) {
+                            let _ = img.save(&path);
+                        }
+                    });
+                }
+            }
+        }
         if let Some(rx) = &self.load_rx {
             if let Ok(msg) = rx.try_recv() {
                 self.load_rx = None;
@@ -652,7 +724,7 @@ impl eframe::App for CadviewApp {
         }
         if !self.frame_ready {
             self.frame_ready = true;
-            titlebar::enable_custom_frame();
+            titlebar::enable_custom_frame(&ctx);
         }
         if self.theme_applied != Some(self.dark) {
             theme::apply(&ctx, self.dark);
@@ -696,13 +768,14 @@ impl eframe::App for CadviewApp {
         }
 
         // 拖放打开
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
+        let mut dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
                 .iter()
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
+        dropped.extend(titlebar::take_dropped_files());
         if let Some(p) = dropped.into_iter().next() {
             self.start_load(p, &ctx);
         }
@@ -754,12 +827,7 @@ impl eframe::App for CadviewApp {
                     self.measure_kind = 0;
                 }
                 if i.modifiers.command && i.key_pressed(egui::Key::O) {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("CAD 图纸", &["dwg", "dxf"])
-                        .pick_file()
-                    {
-                        self.start_load(p, &ctx);
-                    }
+                    self.start_open_dialog(&ctx);
                 }
                 if i.modifiers.command && i.key_pressed(egui::Key::F) {
                     self.focus_search = true;
@@ -772,7 +840,8 @@ impl eframe::App for CadviewApp {
 
         // ===== 工具栏（图标组，与 kurisuPDF 同风格） =====
         let has_scene = self.scene.is_some();
-        let can_export = has_scene && !self.exporting;
+        let can_export =
+            has_scene && !self.exporting && self.export_dialog_rx.is_none() && !self.loading;
         egui::Panel::top("toolbar")
             .frame(
                 egui::Frame::new()
@@ -786,12 +855,7 @@ impl eframe::App for CadviewApp {
                     if icons::button(ui, "open", "打开 DWG/DXF  (Ctrl+O)", true, false, ICON_BTN)
                         .clicked()
                     {
-                        if let Some(p) = rfd::FileDialog::new()
-                            .add_filter("CAD 图纸", &["dwg", "dxf"])
-                            .pick_file()
-                        {
-                            self.start_load(p, &ctx);
-                        }
+                        self.start_open_dialog(&ctx);
                     }
                     if icons::button(
                         ui,

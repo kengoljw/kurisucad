@@ -223,7 +223,7 @@ fn our_window() -> Option<imp::Handle> {
     use std::ffi::c_void;
     // 标题是唯一的，先按标题找（最稳）
     {
-        let title: Vec<u16> = "KURISUpdf\0".encode_utf16().collect();
+        let title: Vec<u16> = "KURISUcad\0".encode_utf16().collect();
         let h = unsafe { imp::FindWindowW(std::ptr::null(), title.as_ptr()) };
         if !h.is_null() {
             return Some(h);
@@ -237,7 +237,7 @@ fn our_window() -> Option<imp::Handle> {
         imp::EnumWindows(imp::enum_cb, &mut search as *mut imp::Search as isize);
     }
     if search.found.is_null() {
-        let title: Vec<u16> = "KURISUpdf\0".encode_utf16().collect();
+        let title: Vec<u16> = "KURISUcad\0".encode_utf16().collect();
         let h = unsafe { imp::FindWindowW(std::ptr::null(), title.as_ptr()) };
         if !h.is_null() {
             return Some(h);
