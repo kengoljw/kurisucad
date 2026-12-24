@@ -5,6 +5,9 @@
 
 use cv_core::{Entity, EntityKind, Scene, Text};
 use cv_render::Xform;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 /// 一条已展开到世界坐标的折线。
 pub struct FlatPolyline {
@@ -29,12 +32,16 @@ pub struct FlatText {
     pub layer: u16,
     pub color: Option<[u8; 3]>,
     pub text: Text,
+    /// 世界坐标包围盒 [minx,miny,maxx,maxy]（视口剔除/空间索引用）。
+    pub bbox: [f64; 4],
 }
 
 /// 实心填充：一组闭合边界环（世界坐标）。
 pub struct FlatFill {
     pub layer: u16,
     pub color: Option<[u8; 3]>,
+    /// 世界坐标包围盒 [minx,miny,maxx,maxy]（视口剔除用）。
+    pub bbox: [f64; 4],
     pub loops: Vec<Vec<[f64; 2]>>,
 }
 
@@ -46,109 +53,491 @@ pub struct FlatScene {
     pub texts: Vec<FlatText>,
     /// 实心填充（HATCH solid）。
     pub fills: Vec<FlatFill>,
-    /// 测量吸附候选点（实体端点等）。
-    pub snap: Vec<[f64; 2]>,
+    /// 折线/文字/点的空间索引：视口查询只返回相交项，避免每帧遍历
+    /// 百万级块展开实例（大图缩放卡死的根因）。
+    pub poly_bvh: Bvh,
+    pub text_bvh: Bvh,
+    pub point_bvh: Bvh,
+    pub fill_bvh: Bvh,
     /// 因嵌套块深度超限被截断的块引用数量。
     pub truncated: usize,
     /// 块句柄无效而被跳过的 INSERT 数量。
     pub bad_inserts: usize,
+    /// 完全重合的重复 INSERT（无属性）被跳过的数量。
+    pub deduped_inserts: usize,
+    /// 是否触发大图展平上限（部分几何/文字未展开，界面会提示）。
+    pub limited: bool,
+    /// 超大图纸：块内几何不预先全量展开，按视口/瓦片惰性展开并缓存。
+    pub lazy: Option<LazyGeometry>,
 }
 
-/// 把场景展平（块引用递归展开，深度上限 16，自引用环短路）。
-pub fn flatten(scene: &Scene) -> FlatScene {
-    let mut out = FlatScene::default();
-    let mut guard: Vec<u64> = Vec::new();
-    for e in &scene.entities {
-        flatten_entity(scene, e, Xform::identity(), 0, &mut guard, &mut out);
+/// 大图展平硬上限：防止异常图纸把内存打满导致整机卡死。
+const MAX_FLAT_POLYLINES: usize = 4_000_000;
+const MAX_FLAT_TEXTS: usize = 1_200_000;
+
+/// 预估几何图元超过此值时启用块实例按需展开（K1K1 全量约 348 万条折线）。
+const LAZY_GEOMETRY_THRESHOLD: u64 = 400_000;
+/// 单个块实例展开后少于该图元数时整棵子树缓存；更大的块继续向下拆分。
+const CACHE_BLOCK_MAX_PRIMS: u64 = 2_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct LazyKey {
+    pub block: u64,
+    pub xf: [u64; 6],
+    /// 0 = 整个块子树；1 = 只含该块自身的直接几何（非子 INSERT）。
+    pub part: u8,
+}
+
+#[derive(Default)]
+pub(crate) struct CachedPrims {
+    pub polylines: Vec<FlatPolyline>,
+    pub fills: Vec<FlatFill>,
+    pub points: Vec<FlatPoint>,
+}
+
+
+#[derive(Clone, Copy, Default)]
+struct BlockMetric {
+    bbox: Option<[f64; 4]>,
+    count: u64,
+    direct_bbox: Option<[f64; 4]>,
+    direct_count: u64,
+}
+
+struct LazyRoot {
+    block: u64,
+    xf: Xform,
+    bbox: [f64; 4],
+}
+
+/// 视口内命中的可缓存块实例（供渲染时按屏幕尺寸优先排序）。
+pub(crate) struct LazyDrawItem {
+    pub key: LazyKey,
+    #[allow(dead_code)]
+    pub bbox: [f64; 4],
+    pub score: f32,
+}
+
+pub(crate) struct LazyGeometry {
+    roots: Vec<LazyRoot>,
+    root_bvh: Bvh,
+    metrics: HashMap<u64, BlockMetric>,
+    /// 块定义级本地几何缓存：同一块的所有实例共享，只缓存一份，
+    /// 每帧按实例变换到视口绘制；不再为每个实例复制整棵子树。
+    pub(crate) local_cache: RefCell<HashMap<(u64, u8), CachedPrims>>,
+    pub estimated_prims: u64,
+}
+
+fn xf_to_bits(xf: &Xform) -> [u64; 6] {
+    [
+        xf.sx.to_bits(),
+        xf.sy.to_bits(),
+        xf.cos.to_bits(),
+        xf.sin.to_bits(),
+        xf.tx.to_bits(),
+        xf.ty.to_bits(),
+    ]
+}
+
+pub(crate) fn xf_from_bits(b: &[u64; 6]) -> Xform {
+    Xform {
+        sx: f64::from_bits(b[0]),
+        sy: f64::from_bits(b[1]),
+        cos: f64::from_bits(b[2]),
+        sin: f64::from_bits(b[3]),
+        tx: f64::from_bits(b[4]),
+        ty: f64::from_bits(b[5]),
     }
-    out
 }
 
-fn flatten_entity(
+fn bbox_of_points(polys: &[Vec<[f64; 2]>]) -> Option<[f64; 4]> {
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    let mut any = false;
+    for poly in polys {
+        for p in poly {
+            if p[0].is_finite() && p[1].is_finite() {
+                b[0] = b[0].min(p[0]);
+                b[1] = b[1].min(p[1]);
+                b[2] = b[2].max(p[0]);
+                b[3] = b[3].max(p[1]);
+                any = true;
+            }
+        }
+    }
+    any.then_some(b)
+}
+
+fn union_bbox(a: Option<[f64; 4]>, b: Option<[f64; 4]>) -> Option<[f64; 4]> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some([
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn transform_bbox(bbox: &[f64; 4], xf: &Xform) -> [f64; 4] {
+    let pts = [
+        [bbox[0], bbox[1]],
+        [bbox[2], bbox[1]],
+        [bbox[2], bbox[3]],
+        [bbox[0], bbox[3]],
+    ];
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for p in pts {
+        let q = xf.apply(p);
+        b[0] = b[0].min(q[0]);
+        b[1] = b[1].min(q[1]);
+        b[2] = b[2].max(q[0]);
+        b[3] = b[3].max(q[1]);
+    }
+    b
+}
+
+fn bbox_intersects(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    a[2] >= b[0] && a[0] <= b[2] && a[3] >= b[1] && a[1] <= b[3]
+}
+
+fn entity_geometry_bbox(e: &Entity) -> Option<[f64; 4]> {
+    if let EntityKind::Hatch { loops, .. } = &e.kind {
+        return bbox_of_points(loops);
+    }
+    let polys = cv_render::entity_polylines_fixed(e);
+    bbox_of_points(&polys)
+}
+
+fn entity_geom_weight(e: &Entity) -> u64 {
+    match &e.kind {
+        EntityKind::Hatch { solid: false, .. } => 256,
+        _ => 1,
+    }
+}
+
+fn compute_block_metric(
+    handle: u64,
     scene: &Scene,
-    e: &Entity,
+    metrics: &mut HashMap<u64, BlockMetric>,
+    visiting: &mut Vec<u64>,
+) -> BlockMetric {
+    if let Some(m) = metrics.get(&handle) {
+        return *m;
+    }
+    if visiting.contains(&handle) || visiting.len() > 16 {
+        return BlockMetric::default();
+    }
+    let Some(children) = scene.blocks.get(&handle) else {
+        let m = BlockMetric::default();
+        metrics.insert(handle, m);
+        return m;
+    };
+    visiting.push(handle);
+    let mut m = BlockMetric::default();
+    for e in children {
+        match &e.kind {
+            EntityKind::Text(_) | EntityKind::MText { .. } => {}
+            EntityKind::Insert { block, at, scale, rot, .. } => {
+                if let Ok(ch) = u64::from_str_radix(block.trim(), 16) {
+                    if scene.blocks.contains_key(&ch) && !visiting.contains(&ch) {
+                        let cm = compute_block_metric(ch, scene, metrics, visiting);
+                        let core_xf = Xform::from_insert(*at, *scale, *rot);
+                        if let Some(cb) = cm.bbox {
+                            let tb = transform_bbox(&cb, &core_xf);
+                            m.bbox = union_bbox(m.bbox, Some(tb));
+                        }
+                        m.count = m.count.saturating_add(cm.count).min(10_000_000);
+                    }
+                }
+            }
+            _ => {
+                if let Some(b) = entity_geometry_bbox(e) {
+                    m.direct_bbox = union_bbox(m.direct_bbox, Some(b));
+                    m.bbox = union_bbox(m.bbox, Some(b));
+                }
+                let w = entity_geom_weight(e);
+                m.direct_count = m.direct_count.saturating_add(w).min(10_000_000);
+                m.count = m.count.saturating_add(w).min(10_000_000);
+            }
+        }
+    }
+    visiting.pop();
+    metrics.insert(handle, m);
+    m
+}
+
+fn compute_block_metrics(scene: &Scene) -> HashMap<u64, BlockMetric> {
+    let mut metrics = HashMap::new();
+    let mut visiting = Vec::new();
+    for &h in scene.blocks.keys() {
+        compute_block_metric(h, scene, &mut metrics, &mut visiting);
+    }
+    metrics
+}
+
+fn estimate_geometry(scene: &Scene, metrics: &HashMap<u64, BlockMetric>) -> u64 {
+    let mut total: u64 = 0;
+    let mut seen_root: HashSet<InsertKey> = HashSet::new();
+    for e in &scene.entities {
+        if let Some(key) = insert_key(e) {
+            if !seen_root.insert(key) {
+                continue;
+            }
+        }
+        if let EntityKind::Insert { block, .. } = &e.kind {
+            if let Ok(h) = u64::from_str_radix(block.trim(), 16) {
+                if let Some(m) = metrics.get(&h) {
+                    total = total.saturating_add(m.count).min(10_000_000_000);
+                }
+            }
+        } else if !matches!(e.kind, EntityKind::Text(_) | EntityKind::MText { .. }) {
+            total = total
+                .saturating_add(entity_geom_weight(e))
+                .min(10_000_000_000);
+        }
+    }
+    total
+}
+
+impl LazyGeometry {
+    fn build(scene: &Scene, metrics: HashMap<u64, BlockMetric>, estimated: u64) -> Self {
+        let mut roots = Vec::new();
+        let mut seen_root: HashSet<InsertKey> = HashSet::new();
+        for e in &scene.entities {
+            let EntityKind::Insert { block, at, scale, rot, .. } = &e.kind else {
+                continue;
+            };
+            if let Some(key) = insert_key(e) {
+                if !seen_root.insert(key) {
+                    continue;
+                }
+            }
+            let Ok(handle) = u64::from_str_radix(block.trim(), 16) else {
+                continue;
+            };
+            let Some(m) = metrics.get(&handle) else {
+                continue;
+            };
+            let Some(local) = m.bbox else {
+                continue;
+            };
+            let xf = Xform::from_insert(*at, *scale, *rot);
+            let bbox = transform_bbox(&local, &xf);
+            if bbox[0].is_finite() {
+                roots.push(LazyRoot { block: handle, xf, bbox });
+            }
+        }
+        let root_bvh = Bvh::build(roots.len(), |i| roots[i].bbox);
+        Self {
+            roots,
+            root_bvh,
+            metrics,
+            local_cache: RefCell::new(HashMap::new()),
+            estimated_prims: estimated,
+        }
+    }
+
+    /// 收集视口内命中的块实例（大块自动拆到子块/直接几何段），按屏幕尺寸排序并限量。
+    pub(crate) fn collect_visible(
+        &self,
+        scene: &Scene,
+        vis_bbox: [f64; 4],
+        scale: f64,
+        min_px: f64,
+        max_items: usize,
+    ) -> Vec<LazyDrawItem> {
+        let mut out: Vec<LazyDrawItem> = Vec::new();
+        let mut seen: HashSet<LazyKey> = HashSet::new();
+        let mut guard: Vec<u64> = Vec::new();
+        let collect_cap = max_items.saturating_mul(8).max(32);
+        self.root_bvh.for_each_in_until(vis_bbox, |ri| {
+            if out.len() >= collect_cap {
+                return false;
+            }
+            let root = &self.roots[ri];
+            collect_block_visible(
+                scene,
+                &self.metrics,
+                root.block,
+                root.xf,
+                0,
+                &mut guard,
+                vis_bbox,
+                scale,
+                min_px,
+                collect_cap,
+                &mut seen,
+                &mut out,
+            );
+            out.len() < collect_cap
+        });
+        out.sort_unstable_by(|a, b| {
+            b.score.total_cmp(&a.score).then_with(|| {
+                a.key
+                    .block
+                    .cmp(&b.key.block)
+                    .then_with(|| a.key.xf.cmp(&b.key.xf))
+                    .then_with(|| a.key.part.cmp(&b.key.part))
+            })
+        });
+        out.truncate(max_items);
+        out
+    }
+
+    /// 确保该块定义的本地几何已缓存（按块句柄只生成一次）。
+    pub(crate) fn ensure_local(&self, scene: &Scene, block: u64, part: u8) {
+        if self.local_cache.borrow().contains_key(&(block, part)) {
+            return;
+        }
+        let mut prims = CachedPrims::default();
+        let mut guard = Vec::new();
+        // 本地坐标展开；实例世界变换在绘制时再应用
+        expand_block_geometry(scene, block, Xform::identity(), part == 1, 0, &mut guard, &mut prims);
+        prims.polylines.sort_unstable_by(|a, b| {
+            let sa = (a.bbox[2] - a.bbox[0]).max(a.bbox[3] - a.bbox[1]);
+            let sb = (b.bbox[2] - b.bbox[0]).max(b.bbox[3] - b.bbox[1]);
+            sb.total_cmp(&sa)
+        });
+        prims.fills.sort_unstable_by(|a, b| {
+            let sa = (a.bbox[2] - a.bbox[0]) * (a.bbox[3] - a.bbox[1]);
+            let sb = (b.bbox[2] - b.bbox[0]) * (b.bbox[3] - b.bbox[1]);
+            sb.total_cmp(&sa)
+        });
+        self.local_cache.borrow_mut().insert((block, part), prims);
+    }
+}
+
+fn push_lazy_item(
+    seen: &mut HashSet<LazyKey>,
+    out: &mut Vec<LazyDrawItem>,
+    key: LazyKey,
+    bbox: [f64; 4],
+    scale: f64,
+    min_px: f64,
+) {
+    if !seen.insert(key) {
+        return;
+    }
+    let sw = ((bbox[2] - bbox[0]) * scale).max((bbox[3] - bbox[1]) * scale);
+    if sw < min_px {
+        return;
+    }
+    out.push(LazyDrawItem {
+        key,
+        bbox,
+        score: sw as f32,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_block_visible(
+    scene: &Scene,
+    metrics: &HashMap<u64, BlockMetric>,
+    block: u64,
     xf: Xform,
     depth: usize,
     guard: &mut Vec<u64>,
-    out: &mut FlatScene,
+    vis_bbox: [f64; 4],
+    scale: f64,
+    min_px: f64,
+    collect_cap: usize,
+    seen: &mut HashSet<LazyKey>,
+    out: &mut Vec<LazyDrawItem>,
 ) {
-    if depth > 16 {
-        out.truncated += 1;
+    if depth > 16 || out.len() >= collect_cap {
         return;
     }
+    let Some(metric) = metrics.get(&block) else {
+        return;
+    };
+    let Some(local) = metric.bbox else {
+        return;
+    };
+    let wb = transform_bbox(&local, &xf);
+    if !bbox_intersects(&wb, &vis_bbox) {
+        return;
+    }
+    let sw = ((wb[2] - wb[0]) * scale).max((wb[3] - wb[1]) * scale);
+    if sw < min_px {
+        return;
+    }
+    if metric.count <= CACHE_BLOCK_MAX_PRIMS {
+        let key = LazyKey {
+            block,
+            xf: xf_to_bits(&xf),
+            part: 0,
+        };
+        push_lazy_item(seen, out, key, wb, scale, min_px);
+        return;
+    }
+    // 大块自身直接几何单独缓存
+    if metric.direct_count > 0 {
+        if let Some(db) = metric.direct_bbox {
+            let dwb = transform_bbox(&db, &xf);
+            if bbox_intersects(&dwb, &vis_bbox)
+                && ((dwb[2] - dwb[0]) * scale).max((dwb[3] - dwb[1]) * scale) >= min_px
+            {
+                let key = LazyKey {
+                    block,
+                    xf: xf_to_bits(&xf),
+                    part: 1,
+                };
+                push_lazy_item(seen, out, key, dwb, scale, min_px);
+            }
+        }
+    }
+    if depth >= 16 || guard.contains(&block) {
+        return;
+    }
+    let Some(children) = scene.blocks.get(&block) else {
+        return;
+    };
+    guard.push(block);
+    for e in children {
+        if out.len() >= collect_cap {
+            break;
+        }
+        if let EntityKind::Insert { block: cb, at, scale: cs, rot, .. } = &e.kind {
+            if let Ok(ch) = u64::from_str_radix(cb.trim(), 16) {
+                if scene.blocks.contains_key(&ch) && !guard.contains(&ch) {
+                    let cxf = xf.compose(&Xform::from_insert(*at, *cs, *rot));
+                    collect_block_visible(
+                        scene,
+                        metrics,
+                        ch,
+                        cxf,
+                        depth + 1,
+                        guard,
+                        vis_bbox,
+                        scale,
+                        min_px,
+                        collect_cap,
+                        seen,
+                        out,
+                    );
+                }
+            }
+        }
+    }
+    guard.pop();
+}
+
+fn emit_direct_geometry(
+    e: &Entity,
+    xf: Xform,
+    out: &mut CachedPrims,
+) {
     match &e.kind {
-        EntityKind::Text(t) => {
-            let at = xf.apply(t.at);
-            let mut t2 = t.clone();
-            t2.at = at;
-            t2.height = t.height * xf.scale_mag();
-            t2.rotation = t.rotation + xf.rotation();
-            out.snap.push(at);
-            out.texts.push(FlatText {
-                layer: e.layer,
-                color: e.color,
-                text: t2,
-            });
-        }
-        EntityKind::MText { text, at, h, rot, attach } => {
-            let at = xf.apply(*at);
-            let (halign, valign) = cv_scene::mtext_align(*attach);
-            let t2 = Text {
-                handle: e.handle,
-                layer: e.layer,
-                text: text.clone(),
-                at,
-                height: h * xf.scale_mag(),
-                rotation: rot + xf.rotation(),
-                halign,
-                valign,
-                style: String::new(),
-            };
-            out.snap.push(at);
-            out.texts.push(FlatText {
-                layer: e.layer,
-                color: e.color,
-                text: t2,
-            });
-        }
+        EntityKind::Text(_) | EntityKind::MText { .. } | EntityKind::Insert { .. } => {}
         EntityKind::Point { at } => {
-            let p = xf.apply(*at);
-            out.snap.push(p);
             out.points.push(FlatPoint {
                 layer: e.layer,
                 color: e.color,
-                at: p,
+                at: xf.apply(*at),
             });
-        }
-        EntityKind::Insert {
-            block,
-            at,
-            scale,
-            rot,
-            attribs,
-        } => {
-            let handle = match u64::from_str_radix(block.trim(), 16) {
-                Ok(h) => h,
-                Err(_) => {
-                    out.bad_inserts += 1;
-                    return;
-                }
-            };
-            if guard.contains(&handle) || !scene.blocks.contains_key(&handle) {
-                return;
-            }
-            out.snap.push(xf.apply(*at));
-            let child_xf = xf.compose(&Xform::from_insert(*at, *scale, *rot));
-            guard.push(handle);
-            if let Some(children) = scene.blocks.get(&handle) {
-                for c in children {
-                    flatten_entity(scene, c, child_xf, depth + 1, guard, out);
-                }
-            }
-            for a in attribs {
-                flatten_entity(scene, a, child_xf, depth + 1, guard, out);
-            }
-            guard.pop();
         }
         EntityKind::Hatch {
             solid,
@@ -166,20 +555,30 @@ fn flatten_entity(
                 return;
             }
             if *solid {
-                for l in &world_loops {
-                    if let Some(first) = l.first() {
-                        out.snap.push(*first);
+                let mut bbox = [
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                ];
+                for lp in &world_loops {
+                    for p in lp {
+                        bbox[0] = bbox[0].min(p[0]);
+                        bbox[1] = bbox[1].min(p[1]);
+                        bbox[2] = bbox[2].max(p[0]);
+                        bbox[3] = bbox[3].max(p[1]);
                     }
                 }
-                out.fills.push(FlatFill {
-                    layer: e.layer,
-                    color: e.color,
-                    loops: world_loops,
-                });
+                if bbox[0].is_finite() {
+                    out.fills.push(FlatFill {
+                        layer: e.layer,
+                        color: e.color,
+                        bbox,
+                        loops: world_loops,
+                    });
+                }
             } else {
-                // 图案填充近似：按 pattern 角度/间距生成斜线（偶奇规则裁到边界内）
                 let ang = if angle.abs() < 1e-9 {
-                    // AN 系列常见 45° 斜线；其它默认水平线
                     if pattern.to_ascii_uppercase().starts_with("AN") {
                         std::f64::consts::FRAC_PI_4
                     } else {
@@ -190,7 +589,6 @@ fn flatten_entity(
                 };
                 let spacing = (3.175 * scale.abs().max(0.05)).max(0.05);
                 let segs = hatch_segments(&world_loops, ang, spacing);
-                out.snap.push(world_loops[0][0]);
                 for (a, b) in segs {
                     out.polylines.push(FlatPolyline {
                         layer: e.layer,
@@ -215,8 +613,802 @@ fn flatten_entity(
                 }
                 let world = cv_render::transform_polyline(&poly, &xf);
                 if world.len() >= 2 {
-                    out.snap.push(world[0]);
-                    out.snap.push(world[world.len() - 1]);
+                    let mut bbox = [
+                        f64::INFINITY,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                    ];
+                    for p in &world {
+                        bbox[0] = bbox[0].min(p[0]);
+                        bbox[1] = bbox[1].min(p[1]);
+                        bbox[2] = bbox[2].max(p[0]);
+                        bbox[3] = bbox[3].max(p[1]);
+                    }
+                    out.polylines.push(FlatPolyline {
+                        layer: e.layer,
+                        color: e.color,
+                        linetype: e.linetype.clone(),
+                        lineweight: e.lineweight,
+                        bbox,
+                        pts: world,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn expand_block_geometry(
+    scene: &Scene,
+    block: u64,
+    xf: Xform,
+    direct_only: bool,
+    depth: usize,
+    guard: &mut Vec<u64>,
+    out: &mut CachedPrims,
+) {
+    if depth > 16 || guard.contains(&block) {
+        return;
+    }
+    let Some(children) = scene.blocks.get(&block) else {
+        return;
+    };
+    guard.push(block);
+    for e in children {
+        match &e.kind {
+            EntityKind::Text(_) | EntityKind::MText { .. } => {}
+            EntityKind::Insert { block: cb, at, scale, rot, .. } => {
+                if direct_only {
+                    continue;
+                }
+                if let Ok(ch) = u64::from_str_radix(cb.trim(), 16) {
+                    if scene.blocks.contains_key(&ch) && !guard.contains(&ch) {
+                        let cxf = xf.compose(&Xform::from_insert(*at, *scale, *rot));
+                        expand_block_geometry(scene, ch, cxf, false, depth + 1, guard, out);
+                    }
+                }
+            }
+            _ => emit_direct_geometry(e, xf, out),
+        }
+    }
+    guard.pop();
+}
+
+type InsertKey = (u64, [u64; 5], u16, Option<[u8; 3]>);
+
+/// 只对无属性、同块同变换同图层的 INSERT 生成去重键；有属性时
+/// 属性值可能不同，不能当作完全重合。
+fn insert_key(e: &Entity) -> Option<InsertKey> {
+    if let EntityKind::Insert {
+        block,
+        at,
+        scale,
+        rot,
+        attribs,
+    } = &e.kind
+    {
+        if !attribs.is_empty() {
+            return None;
+        }
+        let handle = u64::from_str_radix(block.trim(), 16).ok()?;
+        Some((
+            handle,
+            [
+                at[0].to_bits(),
+                at[1].to_bits(),
+                scale[0].to_bits(),
+                scale[1].to_bits(),
+                rot.to_bits(),
+            ],
+            e.layer,
+            e.color,
+        ))
+    } else {
+        None
+    }
+}
+
+/// 把场景展平（块引用递归展开，深度上限 16，自引用环短路）。
+pub fn flatten(scene: &Scene) -> FlatScene {
+    flatten_with_threshold(scene, LAZY_GEOMETRY_THRESHOLD)
+}
+
+fn flatten_with_threshold(scene: &Scene, lazy_threshold: u64) -> FlatScene {
+    // 先估算块展开后的几何规模：超大图纸只全量展平文字（供搜索/标注），
+    // 块内几何改为按视口实例惰性展开并做缓存，避免几百万折线占满内存。
+    let metrics = compute_block_metrics(scene);
+    let estimated = estimate_geometry(scene, &metrics);
+    if estimated > lazy_threshold {
+        let mut out = flatten_lazy(scene, metrics, estimated);
+        finish_flat(&mut out);
+        return out;
+    }
+    let mut out = FlatScene::default();
+    let mut guard: Vec<u64> = Vec::new();
+    let mut dedup = TextDeduper::default();
+    // 模型空间里完全重合的无属性块引用只展开一次。
+    let mut seen_root: HashSet<InsertKey> = HashSet::new();
+    for e in &scene.entities {
+        if let Some(key) = insert_key(e) {
+            if !seen_root.insert(key) {
+                out.deduped_inserts += 1;
+                continue;
+            }
+        }
+        flatten_entity(
+            scene,
+            e,
+            Xform::identity(),
+            0,
+            &mut guard,
+            &mut dedup,
+            &mut out,
+        );
+    }
+    finish_flat(&mut out);
+    out
+}
+
+fn finish_flat(out: &mut FlatScene) {
+    out.poly_bvh = Bvh::build(out.polylines.len(), |i| out.polylines[i].bbox);
+    out.text_bvh = Bvh::build(out.texts.len(), |i| out.texts[i].bbox);
+    out.point_bvh = Bvh::build(out.points.len(), |i| {
+        let p = out.points[i].at;
+        [p[0], p[1], p[0], p[1]]
+    });
+    out.fill_bvh = Bvh::build(out.fills.len(), |i| out.fills[i].bbox);
+}
+
+fn flatten_lazy(
+    scene: &Scene,
+    metrics: HashMap<u64, BlockMetric>,
+    estimated: u64,
+) -> FlatScene {
+    let mut out = FlatScene::default();
+    let mut guard: Vec<u64> = Vec::new();
+    let mut dedup = TextDeduper::default();
+    let mut seen_root: HashSet<InsertKey> = HashSet::new();
+    for e in &scene.entities {
+        if let Some(key) = insert_key(e) {
+            if !seen_root.insert(key) {
+                out.deduped_inserts += 1;
+                continue;
+            }
+        }
+        match &e.kind {
+            // 根块引用的几何不展开，只递归收集其中的文字（搜索/标注用）。
+            EntityKind::Insert { .. } => {
+                flatten_texts_only(
+                    scene,
+                    e,
+                    Xform::identity(),
+                    0,
+                    &mut guard,
+                    &mut dedup,
+                    &mut out,
+                );
+            }
+            _ => {
+                flatten_entity(
+                    scene,
+                    e,
+                    Xform::identity(),
+                    0,
+                    &mut guard,
+                    &mut dedup,
+                    &mut out,
+                );
+            }
+        }
+    }
+    out.lazy = Some(LazyGeometry::build(scene, metrics, estimated));
+    out
+}
+
+/// 只收集块内文字/属性文字，不生成几何（惰性几何模式用）。
+fn flatten_texts_only(
+    scene: &Scene,
+    e: &Entity,
+    xf: Xform,
+    depth: usize,
+    guard: &mut Vec<u64>,
+    dedup: &mut TextDeduper,
+    out: &mut FlatScene,
+) {
+    if depth > 16 {
+        out.truncated += 1;
+        return;
+    }
+    match &e.kind {
+        EntityKind::Text(t) => {
+            push_text_entity(e, xf, t.clone(), dedup, out);
+        }
+        EntityKind::MText { text, at, h, rot, attach } => {
+            let at = xf.apply(*at);
+            let (halign, valign) = cv_scene::mtext_align(*attach);
+            let t2 = Text {
+                handle: e.handle,
+                layer: e.layer,
+                text: text.clone(),
+                at,
+                height: h * xf.scale_mag(),
+                rotation: rot + xf.rotation(),
+                halign,
+                valign,
+                style: String::new(),
+            };
+            push_text_ready(e, t2, dedup, out);
+        }
+        EntityKind::Insert { block, at, scale, rot, attribs } => {
+            let handle = match u64::from_str_radix(block.trim(), 16) {
+                Ok(h) => h,
+                Err(_) => {
+                    out.bad_inserts += 1;
+                    return;
+                }
+            };
+            if guard.contains(&handle) || !scene.blocks.contains_key(&handle) {
+                return;
+            }
+            let child_xf = xf.compose(&Xform::from_insert(*at, *scale, *rot));
+            guard.push(handle);
+            if let Some(children) = scene.blocks.get(&handle) {
+                for c in children {
+                    flatten_texts_only(scene, c, child_xf, depth + 1, guard, dedup, out);
+                }
+            }
+            for a in attribs {
+                flatten_texts_only(scene, a, xf, depth + 1, guard, dedup, out);
+            }
+            guard.pop();
+        }
+        _ => {}
+    }
+}
+
+fn push_text_entity(
+    e: &Entity,
+    xf: Xform,
+    t: Text,
+    dedup: &mut TextDeduper,
+    out: &mut FlatScene,
+) {
+    let at = xf.apply(t.at);
+    let mut t2 = t;
+    t2.at = at;
+    t2.height = t2.height * xf.scale_mag();
+    t2.rotation = t2.rotation + xf.rotation();
+    push_text_ready(e, t2, dedup, out);
+}
+
+fn push_text_ready(
+    e: &Entity,
+    t2: Text,
+    dedup: &mut TextDeduper,
+    out: &mut FlatScene,
+) {
+    if out.texts.len() >= MAX_FLAT_TEXTS {
+        out.limited = true;
+        return;
+    }
+    let bbox = text_bbox(&t2);
+    dedup.push(
+        &mut out.texts,
+        FlatText {
+            layer: e.layer,
+            color: e.color,
+            text: t2,
+            bbox,
+        },
+    );
+}
+
+/// 轴对齐包围盒 BVH：加载时一次性建立，每帧按视口范围查询。
+/// 只存叶子桶内的下标数组，节点包围盒用于剪枝。
+#[derive(Default)]
+pub struct Bvh {
+    nodes: Vec<BvhNode>,
+    order: Vec<u32>,
+    root: Option<u32>,
+}
+
+enum BvhNode {
+    Leaf {
+        bbox: [f64; 4],
+        start: u32,
+        count: u32,
+    },
+    Inner {
+        bbox: [f64; 4],
+        left: u32,
+        right: u32,
+    },
+}
+
+impl BvhNode {
+    fn bbox(&self) -> [f64; 4] {
+        match self {
+            BvhNode::Leaf { bbox, .. } | BvhNode::Inner { bbox, .. } => *bbox,
+        }
+    }
+}
+
+fn morton2d(x: u32, y: u32) -> u64 {
+    fn part1by1(mut n: u64) -> u64 {
+        n &= 0x0000_ffff;
+        n = (n | (n << 16)) & 0x0000_ffff_0000_ffff;
+        n = (n | (n << 8)) & 0x00ff_00ff_00ff_00ff;
+        n = (n | (n << 4)) & 0x0f0f_0f0f_0f0f_0f0f;
+        n = (n | (n << 2)) & 0x3333_3333_3333_3333;
+        n = (n | (n << 1)) & 0x5555_5555_5555_5555;
+        n
+    }
+    part1by1(x as u64) | (part1by1(y as u64) << 1)
+}
+
+impl Bvh {
+    const LEAF_SIZE: usize = 64;
+
+    /// 用 0..n 的下标构建 BVH；bbox_of 返回每项的 [minx,miny,maxx,maxy]。
+    /// 采用 Morton 空间排序 + 固定叶子批量建树：只扫描图元两次、排序一次，
+    /// 避免旧实现每层递归排序并反复访问图元造成超大图纸加载慢几十秒。
+    pub fn build(n: usize, bbox_of: impl Fn(usize) -> [f64; 4]) -> Self {
+        if n == 0 {
+            return Self::default();
+        }
+        let (mut minx, mut miny, mut maxx, mut maxy) =
+            (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for i in 0..n {
+            let b = bbox_of(i);
+            if !(b[0].is_finite() && b[1].is_finite() && b[2].is_finite() && b[3].is_finite()) {
+                continue;
+            }
+            minx = minx.min(b[0]);
+            miny = miny.min(b[1]);
+            maxx = maxx.max(b[2]);
+            maxy = maxy.max(b[3]);
+        }
+        if !(minx.is_finite() && miny.is_finite() && maxx.is_finite() && maxy.is_finite()) {
+            minx = 0.0;
+            miny = 0.0;
+            maxx = 1.0;
+            maxy = 1.0;
+        }
+        let span = (maxx - minx).max(maxy - miny).max(1e-9);
+        let mut order: Vec<u32> = (0..n as u32).collect();
+        order.sort_by_cached_key(|&id| {
+            let b = bbox_of(id as usize);
+            let cx = (b[0] + b[2]) * 0.5;
+            let cy = (b[1] + b[3]) * 0.5;
+            let qx = (((cx - minx) / span).clamp(0.0, 1.0) * 65535.0) as u32;
+            let qy = (((cy - miny) / span).clamp(0.0, 1.0) * 65535.0) as u32;
+            morton2d(qx, qy)
+        });
+        let mut nodes: Vec<BvhNode> = Vec::with_capacity((n / Self::LEAF_SIZE + 1) * 2);
+        let mut level: Vec<u32> = Vec::with_capacity(n / Self::LEAF_SIZE + 1);
+        let mut start = 0usize;
+        while start < n {
+            let end = (start + Self::LEAF_SIZE).min(n);
+            let mut bbox = [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ];
+            for &id in &order[start..end] {
+                let b = bbox_of(id as usize);
+                if b[0].is_finite() && b[1].is_finite() && b[2].is_finite() && b[3].is_finite() {
+                    bbox[0] = bbox[0].min(b[0]);
+                    bbox[1] = bbox[1].min(b[1]);
+                    bbox[2] = bbox[2].max(b[2]);
+                    bbox[3] = bbox[3].max(b[3]);
+                }
+            }
+            if !bbox[0].is_finite() {
+                bbox = [0.0, 0.0, 0.0, 0.0];
+            }
+            let idx = nodes.len() as u32;
+            nodes.push(BvhNode::Leaf {
+                bbox,
+                start: start as u32,
+                count: (end - start) as u32,
+            });
+            level.push(idx);
+            start = end;
+        }
+        while level.len() > 1 {
+            let mut next: Vec<u32> = Vec::with_capacity((level.len() + 1) / 2);
+            let mut i = 0usize;
+            while i < level.len() {
+                if i + 1 >= level.len() {
+                    next.push(level[i]);
+                    i += 1;
+                    continue;
+                }
+                let l = level[i];
+                let r = level[i + 1];
+                let lb = nodes[l as usize].bbox();
+                let rb = nodes[r as usize].bbox();
+                let bbox = [
+                    lb[0].min(rb[0]),
+                    lb[1].min(rb[1]),
+                    lb[2].max(rb[2]),
+                    lb[3].max(rb[3]),
+                ];
+                let idx = nodes.len() as u32;
+                nodes.push(BvhNode::Inner {
+                    bbox,
+                    left: l,
+                    right: r,
+                });
+                next.push(idx);
+                i += 2;
+            }
+            level = next;
+        }
+        Self {
+            nodes,
+            order,
+            root: Some(level[0]),
+        }
+    }
+
+    /// 遍历包围盒与 `query` 相交的所有项下标（未做层过滤）。
+    pub fn for_each_in(&self, query: [f64; 4], mut f: impl FnMut(usize)) {
+        self.for_each_in_until(query, |idx| {
+            f(idx);
+            true
+        });
+    }
+
+    /// 遍历时回调返回 false 可提前终止，避免达到候选上限后继续扫描。
+    pub fn for_each_in_until(
+        &self,
+        query: [f64; 4],
+        mut f: impl FnMut(usize) -> bool,
+    ) {
+        self.for_each_in_where_until(query, |_| true, &mut |idx| f(idx));
+    }
+
+    /// 带节点剪枝的视口查询：`node_ok(bbox)` 为 false 的整棵子树跳过
+    /// （例如节点包围盒在屏幕上已小于 LOD 阈值，其内所有项也必然更小）。
+    pub fn for_each_in_where(
+        &self,
+        query: [f64; 4],
+        node_ok: impl FnMut([f64; 4]) -> bool,
+        mut f: impl FnMut(usize),
+    ) {
+        self.for_each_in_where_until(query, node_ok, &mut |idx| {
+            f(idx);
+            true
+        });
+    }
+
+    /// 带节点剪枝 + 回调提前终止的遍历。
+    pub fn for_each_in_where_until(
+        &self,
+        query: [f64; 4],
+        mut node_ok: impl FnMut([f64; 4]) -> bool,
+        mut f: impl FnMut(usize) -> bool,
+    ) {
+        let Some(root) = self.root else {
+            return;
+        };
+        let mut stack = vec![root];
+        while let Some(idx) = stack.pop() {
+            let node = &self.nodes[idx as usize];
+            let b = node.bbox();
+            if b[2] < query[0] || b[0] > query[2] || b[3] < query[1] || b[1] > query[3] {
+                continue;
+            }
+            if !node_ok(b) {
+                continue;
+            }
+            match node {
+                BvhNode::Leaf { start, count, .. } => {
+                    let s = *start as usize;
+                    for &id in &self.order[s..s + *count as usize] {
+                        if !f(id as usize) {
+                            return;
+                        }
+                    }
+                }
+                BvhNode::Inner { left, right, .. } => {
+                    stack.push(*right);
+                    stack.push(*left);
+                }
+            }
+        }
+    }
+}
+
+/// 文字标签去重：文本内容相同、位置在 0.8×字高内（且字号同量级）的标签
+/// 视为同一条标注的重复实例，只保留一份（字号更大的优先）。
+/// 在展平过程中直接去重，避免先把百万级重复文字全部保存在内存里。
+#[derive(Default)]
+struct TextDeduper {
+    grid: HashMap<(u64, i64, i64), Vec<usize>>,
+}
+
+impl TextDeduper {
+    const CELL: f64 = 128.0;
+
+    fn push(&mut self, out: &mut Vec<FlatText>, ft: FlatText) {
+        let h = ft.text.height.abs();
+        if !h.is_finite() || h <= 0.0 {
+            out.push(ft);
+            return;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        ft.text.text.hash(&mut hasher);
+        let hash = hasher.finish();
+        let gx = (ft.text.at[0] / Self::CELL).floor() as i64;
+        let gy = (ft.text.at[1] / Self::CELL).floor() as i64;
+        let tol = (0.8 * h).min(1000.0);
+        let rc = (tol / Self::CELL).ceil().max(1.0) as i64;
+        let mut dup_idx: Option<usize> = None;
+        'search: for dx in -rc..=rc {
+            for dy in -rc..=rc {
+                let Some(bucket) = self.grid.get(&(hash, gx + dx, gy + dy)) else {
+                    continue;
+                };
+                for &ki in bucket {
+                    let kt = &out[ki].text;
+                    if kt.text != ft.text.text {
+                        continue;
+                    }
+                    let kh = kt.height.abs();
+                    if kh <= 0.0 || h < kh * 0.5 || kh < h * 0.5 {
+                        continue;
+                    }
+                    let ax = kt.at[0] - ft.text.at[0];
+                    let ay = kt.at[1] - ft.text.at[1];
+                    if ax * ax + ay * ay <= tol * tol {
+                        dup_idx = Some(ki);
+                        break 'search;
+                    }
+                }
+            }
+        }
+        if let Some(ki) = dup_idx {
+            // 同一位置重复标注优先保留字号更大的（静态标注通常比属性文字大）
+            if h > out[ki].text.height.abs() * 1.05 {
+                out[ki] = ft;
+            }
+            return;
+        }
+        let idx = out.len();
+        out.push(ft);
+        self.grid.entry((hash, gx, gy)).or_default().push(idx);
+    }
+}
+
+/// 估算文字的保守世界包围盒（含旋转/对齐/多行），供空间索引与视口剔除。
+fn text_bbox(t: &Text) -> [f64; 4] {
+    let h = t.height.abs();
+    if !h.is_finite() || h <= 0.0 {
+        return [t.at[0], t.at[1], t.at[0], t.at[1]];
+    }
+    let mut max_chars = 0usize;
+    let mut lines = 0usize;
+    for line in t.text.lines() {
+        lines += 1;
+        max_chars = max_chars.max(line.chars().count());
+    }
+    let lines = lines.max(1) as f64;
+    // 中文/全角字宽接近字高，按 1.0*h 保守估宽；行高按 1.3*h。
+    let w = (max_chars.max(1) as f64) * h;
+    let hh = lines * h * 1.3 + h * 0.3;
+    let (x0, x1) = match t.halign {
+        1 => (-w * 0.5, w * 0.5),
+        2 => (-w, 0.0),
+        _ => (0.0, w),
+    };
+    let y0 = -hh;
+    let y1 = hh;
+    let (sa, ca) = t.rotation.sin_cos();
+    let mut bbox = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for (lx, ly) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+        let x = t.at[0] + lx * ca - ly * sa;
+        let y = t.at[1] + lx * sa + ly * ca;
+        bbox[0] = bbox[0].min(x);
+        bbox[1] = bbox[1].min(y);
+        bbox[2] = bbox[2].max(x);
+        bbox[3] = bbox[3].max(y);
+    }
+    bbox
+}
+
+fn flatten_entity(
+    scene: &Scene,
+    e: &Entity,
+    xf: Xform,
+    depth: usize,
+    guard: &mut Vec<u64>,
+    dedup: &mut TextDeduper,
+    out: &mut FlatScene,
+) {
+    if depth > 16 {
+        out.truncated += 1;
+        return;
+    }
+    match &e.kind {
+        EntityKind::Text(t) => {
+            let at = xf.apply(t.at);
+            let mut t2 = t.clone();
+            t2.at = at;
+            t2.height = t.height * xf.scale_mag();
+            t2.rotation = t.rotation + xf.rotation();
+            if out.texts.len() >= MAX_FLAT_TEXTS {
+                out.limited = true;
+                return;
+            }
+            let bbox = text_bbox(&t2);
+            dedup.push(
+                &mut out.texts,
+                FlatText {
+                    layer: e.layer,
+                    color: e.color,
+                    text: t2,
+                    bbox,
+                },
+            );
+        }
+        EntityKind::MText { text, at, h, rot, attach } => {
+            let at = xf.apply(*at);
+            let (halign, valign) = cv_scene::mtext_align(*attach);
+            let t2 = Text {
+                handle: e.handle,
+                layer: e.layer,
+                text: text.clone(),
+                at,
+                height: h * xf.scale_mag(),
+                rotation: rot + xf.rotation(),
+                halign,
+                valign,
+                style: String::new(),
+            };
+            if out.texts.len() >= MAX_FLAT_TEXTS {
+                out.limited = true;
+                return;
+            }
+            let bbox = text_bbox(&t2);
+            dedup.push(
+                &mut out.texts,
+                FlatText {
+                    layer: e.layer,
+                    color: e.color,
+                    text: t2,
+                    bbox,
+                },
+            );
+        }
+        EntityKind::Point { at } => {
+            let p = xf.apply(*at);
+            out.points.push(FlatPoint {
+                layer: e.layer,
+                color: e.color,
+                at: p,
+            });
+        }
+        EntityKind::Insert {
+            block,
+            at,
+            scale,
+            rot,
+            attribs,
+        } => {
+            let handle = match u64::from_str_radix(block.trim(), 16) {
+                Ok(h) => h,
+                Err(_) => {
+                    out.bad_inserts += 1;
+                    return;
+                }
+            };
+            if guard.contains(&handle) || !scene.blocks.contains_key(&handle) {
+                return;
+            }
+            let child_xf = xf.compose(&Xform::from_insert(*at, *scale, *rot));
+            guard.push(handle);
+            if let Some(children) = scene.blocks.get(&handle) {
+                for c in children {
+                    flatten_entity(scene, c, child_xf, depth + 1, guard, dedup, out);
+                }
+            }
+            for a in attribs {
+                // ATTRIB/ATTDEF 的坐标与字高在侧车里已按所属 INSERT 的
+                // 缩放/旋转/平移算好（存在于父块坐标系），这里只叠加
+                // 祖先块变换；再套一次 child_xf 会把属性文字放大 30 倍
+                // 并错位（浩辰铺装图的 P1/P2/P3/P4 标注爆炸根因）。
+                flatten_entity(scene, a, xf, depth + 1, guard, dedup, out);
+            }
+            guard.pop();
+        }
+        EntityKind::Hatch {
+            solid,
+            loops,
+            pattern,
+            angle,
+            scale,
+        } => {
+            let world_loops: Vec<Vec<[f64; 2]>> = loops
+                .iter()
+                .filter(|l| l.len() >= 3)
+                .map(|l| cv_render::transform_polyline(l, &xf))
+                .collect();
+            if world_loops.is_empty() {
+                return;
+            }
+            if *solid {
+                let mut bbox = [
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                ];
+                for lp in &world_loops {
+                    for p in lp {
+                        bbox[0] = bbox[0].min(p[0]);
+                        bbox[1] = bbox[1].min(p[1]);
+                        bbox[2] = bbox[2].max(p[0]);
+                        bbox[3] = bbox[3].max(p[1]);
+                    }
+                }
+                if bbox[0].is_finite() {
+                    out.fills.push(FlatFill {
+                        layer: e.layer,
+                        color: e.color,
+                        bbox,
+                        loops: world_loops,
+                    });
+                }
+            } else {
+                // 图案填充近似：按 pattern 角度/间距生成斜线（偶奇规则裁到边界内）
+                let ang = if angle.abs() < 1e-9 {
+                    // AN 系列常见 45° 斜线；其它默认水平线
+                    if pattern.to_ascii_uppercase().starts_with("AN") {
+                        std::f64::consts::FRAC_PI_4
+                    } else {
+                        0.0
+                    }
+                } else {
+                    *angle
+                };
+                let spacing = (3.175 * scale.abs().max(0.05)).max(0.05);
+                let segs = hatch_segments(&world_loops, ang, spacing);
+                for (a, b) in segs {
+                    if out.polylines.len() >= MAX_FLAT_POLYLINES {
+                        out.limited = true;
+                        break;
+                    }
+                    out.polylines.push(FlatPolyline {
+                        layer: e.layer,
+                        color: e.color,
+                        linetype: e.linetype.clone(),
+                        lineweight: e.lineweight,
+                        bbox: [
+                            a[0].min(b[0]),
+                            a[1].min(b[1]),
+                            a[0].max(b[0]),
+                            a[1].max(b[1]),
+                        ],
+                        pts: vec![a, b],
+                    });
+                }
+            }
+        }
+        _ => {
+            for poly in cv_render::entity_polylines_fixed(e) {
+                if poly.len() < 2 {
+                    continue;
+                }
+                let world = cv_render::transform_polyline(&poly, &xf);
+                if world.len() >= 2 {
+                    if out.polylines.len() >= MAX_FLAT_POLYLINES {
+                        out.limited = true;
+                        continue;
+                    }
                     let mut bbox = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
                     for p in &world {
                         bbox[0] = bbox[0].min(p[0]);
@@ -325,7 +1517,179 @@ mod tests {
     }
 
     #[test]
-    fn expands_insert_and_collects_snap_points() {
+    fn insert_attribs_are_not_scaled_twice() {
+        let mut scene = Scene::default();
+        let mut blocks = BTreeMap::new();
+        blocks.insert(
+            0x10u64,
+            vec![Entity {
+                handle: 1,
+                layer: 0,
+                color: None,
+                linetype: None,
+                lineweight: None,
+                kind: EntityKind::Text(Text {
+                    handle: 1,
+                    layer: 0,
+                    text: "INNER".into(),
+                    at: [1.0, 2.0],
+                    height: 2.0,
+                    rotation: 0.0,
+                    halign: 0,
+                    valign: 0,
+                    style: String::new(),
+                }),
+            }],
+        );
+        scene.blocks = blocks;
+        let attrib = Entity {
+            handle: 3,
+            layer: 0,
+            color: None,
+            linetype: None,
+            lineweight: None,
+            kind: EntityKind::Text(Text {
+                handle: 3,
+                layer: 0,
+                text: "P2".into(),
+                at: [100.0, 50.0],
+                height: 75.0,
+                rotation: 0.0,
+                halign: 0,
+                valign: 0,
+                style: String::new(),
+            }),
+        };
+        scene.entities.push(Entity {
+            handle: 2,
+            layer: 0,
+            color: None,
+            linetype: None,
+            lineweight: None,
+            kind: EntityKind::Insert {
+                block: "10".into(),
+                at: [1000.0, 2000.0],
+                scale: [30.0, 30.0],
+                rot: 0.0,
+                attribs: vec![attrib],
+            },
+        });
+        let flat = flatten(&scene);
+        let inner = flat.texts.iter().find(|t| t.text.text == "INNER").unwrap();
+        assert!((inner.text.height - 60.0).abs() < 1e-9, "块内文字应随插入缩放");
+        let attr = flat.texts.iter().find(|t| t.text.text == "P2").unwrap();
+        assert!((attr.text.height - 75.0).abs() < 1e-9, "属性高度不能再乘一次插入缩放");
+        assert_eq!(attr.text.at, [100.0, 50.0], "属性坐标已在父坐标系，不能再套 child_xf");
+    }
+
+    #[test]
+    fn dedupes_near_duplicate_text_labels() {
+        let mut scene = Scene::default();
+        let mk = |h: u64, text: &str, at: [f64; 2], height: f64| Entity {
+            handle: h,
+            layer: 0,
+            color: None,
+            linetype: None,
+            lineweight: None,
+            kind: EntityKind::Text(Text {
+                handle: h,
+                layer: 0,
+                text: text.into(),
+                at,
+                height,
+                rotation: 0.0,
+                halign: 0,
+                valign: 0,
+                style: String::new(),
+            }),
+        };
+        // 近邻重复（模拟静态文字与属性文字同时存在），保留字号更大的
+        scene.entities.push(mk(1, "P2", [0.0, 0.0], 75.0));
+        scene.entities.push(mk(2, "P2", [40.0, 25.0], 100.0));
+        // 同样位置的完全重复（模拟重复插入的块）
+        scene.entities.push(mk(3, "P2", [0.0, 0.0], 100.0));
+        // 远处同名标注是另一个铺装格，必须保留
+        scene.entities.push(mk(4, "P2", [900.0, 0.0], 100.0));
+        let flat = flatten(&scene);
+        let p2s: Vec<_> = flat.texts.iter().filter(|t| t.text.text == "P2").collect();
+        assert_eq!(p2s.len(), 2, "只保留一份近邻重复和一个远处同名标签");
+        let near = p2s.iter().find(|t| t.text.at[0].abs() < 100.0).unwrap();
+        assert!((near.text.height - 100.0).abs() < 1e-9, "重复时保留字号更大的标签");
+    }
+
+    #[test]
+    fn lazy_geometry_caches_visible_block_instances() {
+        let mut scene = Scene::default();
+        let mut blocks = BTreeMap::new();
+        blocks.insert(
+            0x10u64,
+            vec![
+                Entity {
+                    handle: 1,
+                    layer: 0,
+                    color: None,
+                    linetype: None,
+                    lineweight: None,
+                    kind: EntityKind::Line { p1: [0.0, 0.0], p2: [10.0, 0.0] },
+                },
+                Entity {
+                    handle: 2,
+                    layer: 0,
+                    color: None,
+                    linetype: None,
+                    lineweight: None,
+                    kind: EntityKind::Text(Text {
+                        handle: 2,
+                        layer: 0,
+                        text: "IN".into(),
+                        at: [5.0, 5.0],
+                        height: 2.0,
+                        rotation: 0.0,
+                        halign: 0,
+                        valign: 0,
+                        style: String::new(),
+                    }),
+                },
+            ],
+        );
+        scene.blocks = blocks;
+        scene.entities.push(Entity {
+            handle: 3,
+            layer: 0,
+            color: None,
+            linetype: None,
+            lineweight: None,
+            kind: EntityKind::Insert {
+                block: "10".into(),
+                at: [100.0, 200.0],
+                scale: [1.0, 1.0],
+                rot: 0.0,
+                attribs: vec![],
+            },
+        });
+        // 强制进入惰性几何模式
+        let flat = flatten_with_threshold(&scene, 0);
+        let lazy = flat.lazy.as_ref().expect("应启用块实例惰性几何");
+        assert!(flat.polylines.is_empty(), "块内几何不再全量展平");
+        assert_eq!(flat.texts.len(), 1, "块内文字仍展平供搜索/标注");
+        let items = lazy.collect_visible(&scene, [80.0, 180.0, 130.0, 220.0], 1.0, 0.5, 16);
+        assert_eq!(items.len(), 1);
+        lazy.ensure_local(&scene, items[0].key.block, items[0].key.part);
+        let cache = lazy.local_cache.borrow();
+        let entry = cache
+            .get(&(items[0].key.block, items[0].key.part))
+            .unwrap();
+        assert_eq!(entry.polylines.len(), 1);
+        // 本地几何按块定义只存一份，实例变换绘制时再应用
+        assert_eq!(entry.polylines[0].pts[0], [0.0, 0.0]);
+        assert_eq!(entry.polylines[0].pts[1], [10.0, 0.0]);
+        let xf = xf_from_bits(&items[0].key.xf);
+        assert_eq!(xf.apply(entry.polylines[0].pts[0]), [100.0, 200.0]);
+        assert_eq!(xf.apply(entry.polylines[0].pts[1]), [110.0, 200.0]);
+    }
+
+    #[test]
+    fn expands_insert_into_world_polylines() {
         let mut scene = Scene::default();
         let mut blocks = BTreeMap::new();
         blocks.insert(
@@ -361,6 +1725,5 @@ mod tests {
         assert_eq!(flat.polylines.len(), 1);
         assert_eq!(flat.polylines[0].pts[0], [100.0, 200.0]);
         assert_eq!(flat.polylines[0].pts[1], [110.0, 200.0]);
-        assert!(flat.snap.contains(&[110.0, 200.0]));
     }
 }

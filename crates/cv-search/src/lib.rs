@@ -13,12 +13,20 @@ pub struct Hit {
 
 /// 在全部文本中查找（大小写不敏感），返回命中列表。
 pub fn search(texts: &[Text], query: &str) -> Vec<Hit> {
+    search_iter(texts.iter(), query)
+}
+
+/// 与 `search` 相同，但接收文本引用迭代器，避免调用方为了搜索克隆整份文字。
+pub fn search_iter<'a>(
+    texts: impl Iterator<Item = &'a Text>,
+    query: &str,
+) -> Vec<Hit> {
     if query.is_empty() {
         return Vec::new();
     }
     let lower = query.to_lowercase();
     let mut hits = Vec::new();
-    for (i, t) in texts.iter().enumerate() {
+    for (i, t) in texts.enumerate() {
         // 逐字符小写并记录「原文字节起点 → 小写字节起点」映射，
         // 使命中区间落在原文字符边界上（如 "İ" 小写后会变两个字符）。
         let mut hay = String::new();

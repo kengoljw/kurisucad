@@ -108,7 +108,7 @@ DWG/DXF 解码没有重写，用的是 Apache-2.0 的 [unitedrhino/go-cad](https
 
 ## 下载
 
-前往 [Releases](https://github.com/kengoljw/kurisucad/releases/latest) 下载 `cadview-v0.3.0-win64.zip`，解压到任意目录，双击 `cadview.exe`。不需要安装；需要 Windows 10 / 11（64 位）。
+前往 [Releases](https://github.com/kengoljw/kurisucad/releases/latest) 下载 `cadview-v0.3.1-win64.zip`，解压到任意目录，双击 `cadview.exe`。不需要安装；需要 Windows 10 / 11（64 位）。
 
 ## 从源码构建
 
@@ -122,7 +122,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o .
 # 主程序（release，静态 CRT）
 cargo build --release -p cv-app --bin cadview
 
-# 一键打包到 dist\cadview-v0.3.0-win64.zip
+# 一键打包到 dist\cadview-v0.3.1-win64.zip
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 

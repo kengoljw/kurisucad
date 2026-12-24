@@ -26,11 +26,18 @@ mod winbar;
 
 use cv_core::{Scene, Text, View};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 
 const APP_NAME: &str = "KURISUcad";
 const ICON_BTN: f32 = 24.0;
+/// 视口内按屏幕瓦片分配固定配额，拖动平移时同一瓦片内绘制集合稳定，不闪现。
+const RENDER_TILE_PX: f64 = 384.0;
+const POLY_TILE_QUOTA: usize = 250;
+const TEXT_TILE_QUOTA: usize = 100;
+
 
 fn main() -> eframe::Result<()> {
     let initial_file = std::env::args()
@@ -149,9 +156,31 @@ fn load_icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     Some(ctx.load_texture("app_icon", color, egui::TextureOptions::LINEAR))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FrameCacheKey {
+    center: [u64; 2],
+    scale: u64,
+    rect: [u32; 4],
+    dark: bool,
+    layers_hash: u64,
+}
+
+/// 帧间缓存：同一视图/图层/主题/细节档位下复用已构建的 egui 形状，
+/// 避免每次重绘都重新查询 BVH、投影、布局文字和三角化填充。
+struct FrameCache {
+    key: FrameCacheKey,
+    shapes: Vec<egui::Shape>,
+}
+
+fn hash_layers(visible: &[bool]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    visible.hash(&mut h);
+    h.finish()
+}
+
 struct LoadResult {
     path: PathBuf,
-    res: Result<(Scene, flatten::FlatScene), String>,
+    res: Result<(Scene, flatten::FlatScene, Option<[f64; 4]>), String>,
 }
 
 struct ExportResult {
@@ -209,6 +238,12 @@ struct CadviewApp {
     measure_pts: Vec<[f64; 2]>,
     // 框选缩放起点（屏幕坐标）
     box_start: Option<Pos2>,
+    // 最近一次视图/指针交互时间：交互中降低绘制细节以保证流畅，停下后再补全
+    last_interaction: std::time::Instant,
+    // 同一视图的已构建绘制形状缓存（防重复构建）
+    frame_cache: Option<FrameCache>,
+    // 当前搜索命中文字下标集合，用于视口 BVH 直接查高亮
+    search_hit_set: HashSet<usize>,
 
     // 查找
     search_query: String,
@@ -265,6 +300,9 @@ impl CadviewApp {
             measure_kind: 0,
             measure_pts: Vec::new(),
             box_start: None,
+            last_interaction: std::time::Instant::now(),
+            frame_cache: None,
+            search_hit_set: HashSet::new(),
             search_query: String::new(),
             search_hits: Vec::new(),
             search_current: 0,
@@ -475,12 +513,16 @@ impl CadviewApp {
                 self.load_rx = None;
                 self.loading = false;
                 match msg.res {
-                    Ok((scene, flat)) => {
+                    Ok((scene, flat, main_sheet)) => {
                         let n = scene.entities.len();
                         let truncated = flat.truncated;
                         let bad_inserts = flat.bad_inserts;
+                        let deduped_inserts = flat.deduped_inserts;
+                        let limited = flat.limited;
+                        let lazy_mode = flat.lazy.is_some();
+                        let flat_polys = flat.polylines.len();
+                        let flat_texts = flat.texts.len();
                         let loaded_path = msg.path.clone();
-                        let main_sheet = pick_main_sheet(&scene, &flat);
                         self.layers_visible = {
                             let mut v: Vec<bool> =
                                 scene.layers.iter().map(|l| !l.frozen).collect();
@@ -491,12 +533,14 @@ impl CadviewApp {
                         };
                         self.flat = Some(flat);
                         self.scene = Some(scene);
+                        self.frame_cache = None;
                         self.file = Some(msg.path);
                         self.pending_fit_bbox = main_sheet;
                         self.needs_fit = true;
                         self.measure_pts.clear();
                         self.search_query.clear();
                         self.search_hits.clear();
+                        self.search_hit_set.clear();
                         self.search_current = 0;
                         self.error = None;
                         self.recent = self.rt.add_recent(&loaded_path);
@@ -506,23 +550,31 @@ impl CadviewApp {
                                 name.to_string_lossy()
                             )));
                         }
-                        self.status = if truncated > 0 {
+                        self.status = if limited {
+                            format!("已加载 {n} 个实体（超大图纸已限制部分图元显示，放大查看细节）")
+                        } else if lazy_mode {
+                            format!("已加载 {n} 个实体（块实例按需展开）")
+                        } else if truncated > 0 {
                             format!("已加载 {n} 个实体（{truncated} 个嵌套块引用超过深度已截断）")
                         } else if bad_inserts > 0 {
                             format!("已加载 {n} 个实体（{bad_inserts} 个块引用句柄无效已跳过）")
                         } else {
                             format!("已加载 {n} 个实体")
                         };
-                        if truncated > 0 || bad_inserts > 0 {
+                        if truncated > 0 || bad_inserts > 0 || limited {
                             self.rt.log(&format!(
-                                "展平提示：截断块引用 {truncated}，无效块句柄 {bad_inserts}"
+                                "展平提示：截断块引用 {truncated}，无效块句柄 {bad_inserts}，触发展平上限 {limited}"
                             ));
                         }
                         self.rt.log(&format!(
-                            "解析成功 {} 实体={} 文本={}",
+                            "解析成功 {} 实体={} 文本={} 展平折线={} 展平文字={} 跳过重复块={} 惰性块={}",
                             loaded_path.display(),
                             n,
-                            self.scene.as_ref().map(|s| s.stats.texts).unwrap_or(0)
+                            self.scene.as_ref().map(|s| s.stats.texts).unwrap_or(0),
+                            flat_polys,
+                            flat_texts,
+                            deduped_inserts,
+                            lazy_mode
                         ));
                     }
                     Err(e) => {
@@ -556,13 +608,16 @@ impl CadviewApp {
     fn run_search(&mut self) {
         // 搜索索引改扫展平后的全部文字：块内文字与块属性（ATTRIB）也能搜到。
         let hits = match &self.flat {
-            Some(flat) => {
-                let texts: Vec<cv_core::Text> =
-                    flat.texts.iter().map(|ft| ft.text.clone()).collect();
-                cv_search::search(&texts, &self.search_query)
-            }
+            Some(flat) => cv_search::search_iter(
+                flat.texts.iter().map(|ft| &ft.text),
+                &self.search_query,
+            ),
             None => Vec::new(),
         };
+        self.search_hit_set.clear();
+        for h in &hits {
+            self.search_hit_set.insert(h.text_index);
+        }
         self.search_hits = hits;
         self.search_current = 0;
         let idx = self.search_hits.first().map(|h| h.text_index);
@@ -723,7 +778,7 @@ impl CadviewApp {
     }
 }
 
-fn load_scene(path: &Path) -> Result<(Scene, flatten::FlatScene), String> {
+fn load_scene(path: &Path) -> Result<(Scene, flatten::FlatScene, Option<[f64; 4]>), String> {
     let exe = cv_engine::locate_sidecar().ok_or_else(|| {
         "找不到侧车 gocad.exe（请放在主程序同目录，或设置环境变量 CADVIEW_GOCAD）".to_string()
     })?;
@@ -735,6 +790,7 @@ fn load_scene(path: &Path) -> Result<(Scene, flatten::FlatScene), String> {
         .map_err(|e| e.to_string())?;
     let text = std::fs::read_to_string(&out).map_err(|e| format!("读取场景失败：{e}"))?;
     let scene = cv_scene::parse_scene(&text).map_err(|e| format!("场景格式错误：{e}"))?;
+    drop(text);
     // 读完即删临时场景文件（图纸文字不留在临时目录）。
     let _ = std::fs::remove_file(&out);
     let _ = std::fs::remove_dir(&tmp);
@@ -749,7 +805,9 @@ fn load_scene(path: &Path) -> Result<(Scene, flatten::FlatScene), String> {
         });
     }
     let flat = flatten::flatten(&scene);
-    Ok((scene, flat))
+    // 主图框选择也放在后台线程，避免加载完成瞬间在 UI 线程扫描百万图元造成卡顿。
+    let main_sheet = pick_main_sheet(&scene, &flat);
+    Ok((scene, flat, main_sheet))
 }
 
 /// 画布坐标系下的图层颜色适配（浅色/深色主题各自保证可读）。
@@ -1505,11 +1563,13 @@ impl eframe::App for CadviewApp {
             if let Some(b) = self.pending_fit_bbox.take() {
                 self.view = cv_render::fit_bbox(b, vp);
                 self.needs_fit = false;
+                self.last_interaction = std::time::Instant::now();
             } else if self.needs_fit {
                 if let Some(scene) = &self.scene {
                     self.view = cv_render::fit_view(scene, vp);
                 }
                 self.needs_fit = false;
+                self.last_interaction = std::time::Instant::now();
             }
 
             // 平移：中键拖动，或空格+左键拖动，或手型工具+左键拖动
@@ -1522,6 +1582,7 @@ impl eframe::App for CadviewApp {
                 let d = response.drag_delta();
                 self.view.center[0] -= d.x as f64 / self.view.scale;
                 self.view.center[1] += d.y as f64 / self.view.scale;
+                self.last_interaction = std::time::Instant::now();
             }
 
             // 缩放：滚轮以光标为中心；双击适应全图
@@ -1536,12 +1597,14 @@ impl eframe::App for CadviewApp {
                         ];
                         let factor = (scroll as f64 * 0.003).exp().clamp(0.5, 2.0);
                         self.view.zoom_at(factor, anchor);
+                        self.last_interaction = std::time::Instant::now();
                     }
                 }
             }
             if response.double_clicked() && self.measure_kind == 0 {
                 self.pending_fit_bbox = None;
                 self.needs_fit = true;
+                self.last_interaction = std::time::Instant::now();
             }
 
             // 框选缩放（左键拖拽矩形；空格平移与测量模式除外）
@@ -1586,6 +1649,7 @@ impl eframe::App for CadviewApp {
                                 self.view.scale = ((rect.width() as f64 / ww)
                                     .min(rect.height() as f64 / hh))
                                     .clamp(1e-3, 1e5);
+                                self.last_interaction = std::time::Instant::now();
                             }
                         }
                         self.box_start = None;
@@ -1609,17 +1673,7 @@ impl eframe::App for CadviewApp {
                     if self.measure_kind != 0 {
                         if let Some(flat) = &self.flat {
                             let tol = 10.0 / self.view.scale;
-                            let tol2 = tol * tol;
-                            let mut best: Option<([f64; 2], f64)> = None;
-                            for p in &flat.snap {
-                                let dx = p[0] - w[0];
-                                let dy = p[1] - w[1];
-                                let d2 = dx * dx + dy * dy;
-                                if d2 <= tol2 && best.map_or(true, |(_, bd)| d2 < bd) {
-                                    best = Some((*p, d2));
-                                }
-                            }
-                            snap_pt = best.map(|(p, _)| p);
+                            snap_pt = find_snap(flat, w, tol);
                         }
                     }
                 }
@@ -1652,16 +1706,67 @@ impl eframe::App for CadviewApp {
                 let view = self.view;
                 let cull = rect.expand(8.0);
 
-                // 实心填充（HATCH solid）：先画填充，再画线
-                draw_fills(
-                    &clip_painter,
-                    center,
-                    &view,
-                    scene,
-                    flat,
-                    self.dark,
-                    &|l| self.layer_visible(l),
-                    &|l, c| {
+                // 视口范围（略扩 10% 留边），后续折线/文字/填充/点都只查这些块。
+                let half_w = rect.width() as f64 / 2.0 / view.scale.max(1e-12);
+                let half_h = rect.height() as f64 / 2.0 / view.scale.max(1e-12);
+                // 只比视口多留 8 屏幕像素给线宽/字形边缘，避免 10% 留边把
+                // 视口外一圈大量块实例也拉进查询与缓存。
+                let margin_world = 8.0 / view.scale.max(1e-12);
+                let vis_minx = view.center[0] - half_w - margin_world;
+                let vis_maxx = view.center[0] + half_w + margin_world;
+                let vis_miny = view.center[1] - half_h - margin_world;
+                let vis_maxy = view.center[1] + half_h + margin_world;
+                let vis_bbox = [vis_minx, vis_miny, vis_maxx, vis_maxy];
+
+                // 只在真正拖动/缩放后的短时间内限制新块实例展开耗时；
+                // 绘制预算固定不变，避免鼠标微动导致细节档反复切换、图元闪现。
+                let recent_interaction =
+                    self.last_interaction.elapsed() < std::time::Duration::from_millis(120);
+                let fast_render = recent_interaction;
+                let max_fills = 120usize;
+                let max_points = 800usize;
+
+                // 帧间缓存：同一视图/图层/主题/细节档位时直接复用已构建形状，
+                // 鼠标移动、状态栏刷新等重绘不再重复 BVH 查询/投影/文字布局/填充三角化。
+                let cache_key = FrameCacheKey {
+                    center: [view.center[0].to_bits(), view.center[1].to_bits()],
+                    scale: view.scale.to_bits(),
+                    rect: [
+                        rect.min.x.to_bits(),
+                        rect.min.y.to_bits(),
+                        rect.width().to_bits(),
+                        rect.height().to_bits(),
+                    ],
+                    dark: self.dark,
+                    layers_hash: hash_layers(&self.layers_visible),
+                };
+                let cache_hit = self
+                    .frame_cache
+                    .as_ref()
+                    .map_or(false, |c| c.key == cache_key);
+                if !cache_hit {
+                    let mut shapes: Vec<egui::Shape> = Vec::new();
+                    let scene_w =
+                        (scene.meta.extmax[0] - scene.meta.extmin[0]).abs().max(1e-9);
+                    let scene_h =
+                        (scene.meta.extmax[1] - scene.meta.extmin[1]).abs().max(1e-9);
+                    let visible_w = rect.width() as f64 / view.scale.max(1e-12);
+                    let visible_h = rect.height() as f64 / view.scale.max(1e-12);
+                    let zoom_factor = (scene_w / visible_w.max(1e-9))
+                        .max(scene_h / visible_h.max(1e-9))
+                        .max(1.0);
+                    let geom_complexity = flat.polylines.len()
+                        + flat
+                            .lazy
+                            .as_ref()
+                            .map(|l| l.estimated_prims.min(10_000_000) as usize)
+                            .unwrap_or(0);
+                    let min_poly_px = if geom_complexity >= 500_000 {
+                        (12.0 / (zoom_factor / 4.0).sqrt()).clamp(1.5, 12.0)
+                    } else {
+                        0.5
+                    };
+                    let rgb_of = |l: u16, c: Option<[u8; 3]>| -> [u8; 3] {
                         c.unwrap_or_else(|| {
                             scene
                                 .layers
@@ -1669,107 +1774,392 @@ impl eframe::App for CadviewApp {
                                 .map(|x| x.color)
                                 .unwrap_or([255, 255, 255])
                         })
-                    },
-                );
+                    };
 
-                // 折线（先按世界包围盒剔除视口外的，避免投影整条大折线）
-                let half_w = rect.width() as f64 / 2.0 / view.scale.max(1e-12);
-                let half_h = rect.height() as f64 / 2.0 / view.scale.max(1e-12);
-                let vis_minx = view.center[0] - half_w * 1.1;
-                let vis_maxx = view.center[0] + half_w * 1.1;
-                let vis_miny = view.center[1] - half_h * 1.1;
-                let vis_maxy = view.center[1] + half_h * 1.1;
-                for pl in &flat.polylines {
-                    if !self.layer_visible(pl.layer) {
-                        continue;
-                    }
-                    if pl.bbox[2] < vis_minx
-                        || pl.bbox[0] > vis_maxx
-                        || pl.bbox[3] < vis_miny
-                        || pl.bbox[1] > vis_maxy
-                    {
-                        continue;
-                    }
-                    let color = self.layer_color(scene, pl.layer, pl.color);
-                    let mut screen: Vec<Pos2> = Vec::with_capacity(pl.pts.len());
-                    let mut min = Vec2::splat(f32::INFINITY);
-                    let mut max = Vec2::splat(f32::NEG_INFINITY);
-                    for w in &pl.pts {
-                        let s = view.world_to_screen(*w);
-                        let p = Pos2::new(center.x + s[0], center.y + s[1]);
-                        if !p.x.is_finite() || !p.y.is_finite() {
-                            continue;
+                    // 块定义级本地几何缓存：同一块只展开一份本地几何，
+                    // 视口内所有实例直接复用，按各自位置变换绘制；实例逐个绘制、不截断，
+                    // 因此拖动时不会因“可见实例数变化”导致实体忽隐忽现。
+                    let max_lazy_instances = 4096usize;
+                    let lazy_items: Vec<flatten::LazyDrawItem> = match &flat.lazy {
+                        Some(lazy) => {
+                            let items = lazy.collect_visible(
+                                scene,
+                                vis_bbox,
+                                view.scale,
+                                min_poly_px,
+                                max_lazy_instances,
+                            );
+                            for it in &items {
+                                lazy.ensure_local(scene, it.key.block, it.key.part);
+                            }
+                            items
                         }
-                        min.x = min.x.min(p.x);
-                        min.y = min.y.min(p.y);
-                        max.x = max.x.max(p.x);
-                        max.y = max.y.max(p.y);
-                        screen.push(p);
-                    }
-                    if screen.len() < 2 {
-                        continue;
-                    }
-                    let bbox =
-                        Rect::from_min_max(Pos2::new(min.x, min.y), Pos2::new(max.x, max.y));
-                    if !cull.intersects(bbox) {
-                        continue;
-                    }
-                    if bbox.width() < 0.5 && bbox.height() < 0.5 {
-                        continue;
-                    }
-                    let layer = scene.layers.get(pl.layer as usize);
-                    let lt_name = pl
-                        .linetype
-                        .as_deref()
-                        .unwrap_or_else(|| layer.map(|l| l.linetype.as_str()).unwrap_or("CONTINUOUS"));
-                    let lw = pl
-                        .lineweight
-                        .filter(|v| *v > 0.0)
-                        .or_else(|| layer.map(|l| l.lineweight).filter(|v| *v > 0.0))
-                        .unwrap_or(-3.0);
-                    let w = cv_render::lineweight_px(lw);
-                    let dash = cv_render::linetype_pattern(lt_name)
-                        .map(|p| cv_render::dash_px(&p, view.scale));
-                    draw_polyline(&clip_painter, &screen, color, w, dash.as_deref());
-                }
+                        None => Vec::new(),
+                    };
 
-                // 点
-                for pt in &flat.points {
-                    if !self.layer_visible(pt.layer) {
-                        continue;
+                    // 实心填充（HATCH solid）：先画填充，再画线；只处理视口相交块
+                    draw_fills(
+                        &mut shapes,
+                        center,
+                        &view,
+                        scene,
+                        flat,
+                        vis_bbox,
+                        max_fills,
+                        self.dark,
+                        &|l| self.layer_visible(l),
+                        &rgb_of,
+                    );
+                    // 惰性块几何中的实心填充（本地几何 + 实例变换）
+                    if !lazy_items.is_empty() {
+                        if let Some(lazy) = &flat.lazy {
+                            let cache = lazy.local_cache.borrow();
+                            for item in &lazy_items {
+                                let part = if item.key.part == 1 { 1u8 } else { 0u8 };
+                                let Some(entry) = cache.get(&(item.key.block, part)) else {
+                                    continue;
+                                };
+                                let xf = flatten::xf_from_bits(&item.key.xf);
+                                let quota = lazy_item_quota(item.score, 80.0, 1, 16);
+                                let mut item_drawn = 0usize;
+                                for fill in &entry.fills {
+                                    if item_drawn >= quota {
+                                        break;
+                                    }
+                                    let wb = xf_bbox(&fill.bbox, &xf);
+                                    if wb[2] < vis_minx
+                                        || wb[0] > vis_maxx
+                                        || wb[3] < vis_miny
+                                        || wb[1] > vis_maxy
+                                        || !self.layer_visible(fill.layer)
+                                    {
+                                        continue;
+                                    }
+                                    let world_loops: Vec<Vec<[f64; 2]>> = fill
+                                        .loops
+                                        .iter()
+                                        .map(|lp| lp.iter().map(|p| xf.apply(*p)).collect())
+                                        .collect();
+                                    let world_fill = flatten::FlatFill {
+                                        layer: fill.layer,
+                                        color: fill.color,
+                                        bbox: wb,
+                                        loops: world_loops,
+                                    };
+                                    if draw_fill_one(
+                                        &mut shapes,
+                                        center,
+                                        &view,
+                                        &world_fill,
+                                        self.dark,
+                                        &rgb_of,
+                                    ) {
+                                        item_drawn += 1;
+                                    }
+                                }
+                            }
+                        }
                     }
-                    let s = view.world_to_screen(pt.at);
-                    let p = center + Vec2::new(s[0], s[1]);
-                    if rect.expand(8.0).contains(p) {
-                        let color = self.layer_color(scene, pt.layer, pt.color);
-                        clip_painter.line_segment(
-                            [p - Vec2::new(4.0, 0.0), p + Vec2::new(4.0, 0.0)],
-                            Stroke::new(1.0, color),
+
+                    // 折线（BVH 视口分块查询：视口外的块和项直接跳过，不参与投影）
+                    // 按固定世界瓦片收集候选：每片配额固定，平移时同一瓦片内的
+                    // 选中图元集合不随其它瓦片进出而改变，避免图元闪现/消失。
+                    let tile_world = (RENDER_TILE_PX / view.scale.max(1e-12)).max(1e-9);
+                    let mut poly_tiles: HashMap<(i64, i64), Vec<(f32, u32)>> = HashMap::new();
+                    let mut poly_scanned = 0usize;
+                    flat.poly_bvh.for_each_in_where(
+                        vis_bbox,
+                        |b| {
+                            ((b[2] - b[0]) * view.scale)
+                                .max((b[3] - b[1]) * view.scale)
+                                >= min_poly_px
+                        },
+                        |idx| {
+                            if poly_scanned >= 200_000 {
+                                return;
+                            }
+                            poly_scanned += 1;
+                            let pl = &flat.polylines[idx];
+                            if !self.layer_visible(pl.layer)
+                                || pl.bbox[2] < vis_minx
+                                || pl.bbox[0] > vis_maxx
+                                || pl.bbox[3] < vis_miny
+                                || pl.bbox[1] > vis_maxy
+                            {
+                                return;
+                            }
+                            let screen_w = (pl.bbox[2] - pl.bbox[0]) * view.scale;
+                            let screen_h = (pl.bbox[3] - pl.bbox[1]) * view.scale;
+                            let score = screen_w.max(screen_h);
+                            if score < min_poly_px {
+                                return;
+                            }
+                            let tcx = (pl.bbox[0] + pl.bbox[2]) * 0.5;
+                            let tcy = (pl.bbox[1] + pl.bbox[3]) * 0.5;
+                            let key = (
+                                (tcx / tile_world).floor() as i64,
+                                (tcy / tile_world).floor() as i64,
+                            );
+                            poly_tiles
+                                .entry(key)
+                                .or_default()
+                                .push((score as f32, idx as u32));
+                        },
+                    );
+                    let mut poly_candidates: Vec<(f32, u32)> = Vec::new();
+                    let mut tile_keys: Vec<(i64, i64)> = poly_tiles.keys().copied().collect();
+                    tile_keys.sort_unstable();
+                    for key in tile_keys {
+                        let mut bucket = poly_tiles.remove(&key).unwrap_or_default();
+                        if bucket.len() > POLY_TILE_QUOTA {
+                            bucket.select_nth_unstable_by(POLY_TILE_QUOTA, |a, b| {
+                                b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
+                            });
+                            bucket.truncate(POLY_TILE_QUOTA);
+                        }
+                        bucket.sort_unstable_by(|a, b| {
+                            b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
+                        });
+                        poly_candidates.extend(bucket);
+                    }
+                    let mut screen_scratch: Vec<Pos2> = Vec::with_capacity(64);
+                    for (_, idx) in poly_candidates {
+                        let pl = &flat.polylines[idx as usize];
+                        emit_flat_polyline(
+                            &mut shapes,
+                            &mut screen_scratch,
+                            center,
+                            &view,
+                            cull,
+                            scene,
+                            pl,
+                            &|l| self.layer_visible(l),
+                            &|l, c| self.layer_color(scene, l, c),
                         );
-                        clip_painter.line_segment(
-                            [p - Vec2::new(0.0, 4.0), p + Vec2::new(0.0, 4.0)],
-                            Stroke::new(1.0, color),
-                        );
+                    }
+
+                    // 惰性块几何折线（本地几何 + 实例变换；按实例屏幕尺寸固定配额）
+                    if !lazy_items.is_empty() {
+                        if let Some(lazy) = &flat.lazy {
+                            let cache = lazy.local_cache.borrow();
+                            for item in &lazy_items {
+                                let part = if item.key.part == 1 { 1u8 } else { 0u8 };
+                                let Some(entry) = cache.get(&(item.key.block, part)) else {
+                                    continue;
+                                };
+                                let xf = flatten::xf_from_bits(&item.key.xf);
+                                let quota = lazy_item_quota(item.score, 20.0, 2, 64);
+                                let max_scan = (quota * 8).max(32).min(entry.polylines.len());
+                                let mut item_drawn = 0usize;
+                                for pl in entry.polylines.iter().take(max_scan) {
+                                    if item_drawn >= quota {
+                                        break;
+                                    }
+                                    let wb = xf_bbox(&pl.bbox, &xf);
+                                    if wb[2] < vis_minx
+                                        || wb[0] > vis_maxx
+                                        || wb[3] < vis_miny
+                                        || wb[1] > vis_maxy
+                                    {
+                                        continue;
+                                    }
+                                    let sw = ((wb[2] - wb[0]) * view.scale)
+                                        .max((wb[3] - wb[1]) * view.scale);
+                                    if sw < min_poly_px {
+                                        continue;
+                                    }
+                                    if emit_xformed_polyline(
+                                        &mut shapes,
+                                        &mut screen_scratch,
+                                        center,
+                                        &view,
+                                        cull,
+                                        scene,
+                                        pl,
+                                        &xf,
+                                        &|l| self.layer_visible(l),
+                                        &|l, c| self.layer_color(scene, l, c),
+                                    ) {
+                                        item_drawn += 1;
+                                    }
+                                }
+                            }
+                        }
+
+                        // 惰性块几何中的点（本地几何 + 实例变换）
+                        if let Some(lazy) = &flat.lazy {
+                            let cache = lazy.local_cache.borrow();
+                            for item in &lazy_items {
+                                let part = if item.key.part == 1 { 1u8 } else { 0u8 };
+                                let Some(entry) = cache.get(&(item.key.block, part)) else {
+                                    continue;
+                                };
+                                let xf = flatten::xf_from_bits(&item.key.xf);
+                                let quota = lazy_item_quota(item.score, 80.0, 1, 16);
+                                let mut item_drawn = 0usize;
+                                for pt in &entry.points {
+                                    if item_drawn >= quota {
+                                        break;
+                                    }
+                                    let world = xf.apply(pt.at);
+                                    if world[0] < vis_minx
+                                        || world[0] > vis_maxx
+                                        || world[1] < vis_miny
+                                        || world[1] > vis_maxy
+                                        || !self.layer_visible(pt.layer)
+                                    {
+                                        continue;
+                                    }
+                                    let s = view.world_to_screen(world);
+                                    let p = center + Vec2::new(s[0], s[1]);
+                                    if rect.expand(8.0).contains(p) {
+                                        item_drawn += 1;
+                                        let color = self.layer_color(scene, pt.layer, pt.color);
+                                        shapes.push(egui::Shape::line_segment(
+                                            [p - Vec2::new(4.0, 0.0), p + Vec2::new(4.0, 0.0)],
+                                            Stroke::new(1.0, color),
+                                        ));
+                                        shapes.push(egui::Shape::line_segment(
+                                            [p - Vec2::new(0.0, 4.0), p + Vec2::new(0.0, 4.0)],
+                                            Stroke::new(1.0, color),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 点（视口内 + 每帧数量预算）
+                    let mut drawn_points = 0usize;
+                    flat.point_bvh.for_each_in_until(vis_bbox, |idx| {
+                        if drawn_points >= max_points {
+                            return false;
+                        }
+                        let pt = &flat.points[idx];
+                        if !self.layer_visible(pt.layer)
+                            || pt.at[0] < vis_minx
+                            || pt.at[0] > vis_maxx
+                            || pt.at[1] < vis_miny
+                            || pt.at[1] > vis_maxy
+                        {
+                            return true;
+                        }
+                        let s = view.world_to_screen(pt.at);
+                        let p = center + Vec2::new(s[0], s[1]);
+                        if rect.expand(8.0).contains(p) {
+                            drawn_points += 1;
+                            let color = self.layer_color(scene, pt.layer, pt.color);
+                            shapes.push(egui::Shape::line_segment(
+                                [p - Vec2::new(4.0, 0.0), p + Vec2::new(4.0, 0.0)],
+                                Stroke::new(1.0, color),
+                            ));
+                            shapes.push(egui::Shape::line_segment(
+                                [p - Vec2::new(0.0, 4.0), p + Vec2::new(0.0, 4.0)],
+                                Stroke::new(1.0, color),
+                            ));
+                        }
+                        true
+                    });
+
+                    // 文字（BVH 视口分块 + 最小可读字号 + 每帧预算）
+                    let min_text_px = if flat.texts.len() >= 200_000 { 12.0 } else { 5.0 };
+                    // 文字同样按固定屏幕瓦片限额，避免平移时标签成批闪烁。
+                    let mut text_tiles: HashMap<(i64, i64), Vec<(f32, u32)>> = HashMap::new();
+                    let mut text_scanned = 0usize;
+                    flat.text_bvh.for_each_in_where(
+                        vis_bbox,
+                        |b| (b[3] - b[1]) * view.scale >= min_text_px * 2.0,
+                        |idx| {
+                            if text_scanned >= 200_000 {
+                                return;
+                            }
+                            text_scanned += 1;
+                            let ft = &flat.texts[idx];
+                            if !self.layer_visible(ft.layer)
+                                || ft.bbox[2] < vis_minx
+                                || ft.bbox[0] > vis_maxx
+                                || ft.bbox[3] < vis_miny
+                                || ft.bbox[1] > vis_maxy
+                            {
+                                return;
+                            }
+                            let size_px = ft.text.height.abs() * view.scale;
+                            if !(size_px >= min_text_px) {
+                                return;
+                            }
+                            let key = (
+                                (ft.text.at[0] / tile_world).floor() as i64,
+                                (ft.text.at[1] / tile_world).floor() as i64,
+                            );
+                            text_tiles
+                                .entry(key)
+                                .or_default()
+                                .push((size_px as f32, idx as u32));
+                        },
+                    );
+                    let mut text_candidates: Vec<(f32, u32)> = Vec::new();
+                    let mut text_keys: Vec<(i64, i64)> = text_tiles.keys().copied().collect();
+                    text_keys.sort_unstable();
+                    for key in text_keys {
+                        let mut bucket = text_tiles.remove(&key).unwrap_or_default();
+                        if bucket.len() > TEXT_TILE_QUOTA {
+                            bucket.select_nth_unstable_by(TEXT_TILE_QUOTA, |a, b| {
+                                b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
+                            });
+                            bucket.truncate(TEXT_TILE_QUOTA);
+                        }
+                        bucket.sort_unstable_by(|a, b| {
+                            b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
+                        });
+                        text_candidates.extend(bucket);
+                    }
+                    for (_, idx) in text_candidates {
+                        let ft = &flat.texts[idx as usize];
+                        let color = self.layer_color(scene, ft.layer, ft.color);
+                        if let Some(shape) =
+                            text_shape(&clip_painter, center, &view, &ft.text, color, min_text_px)
+                        {
+                            shapes.push(shape);
+                        }
+                    }
+                    self.frame_cache = Some(FrameCache {
+                        key: cache_key,
+                        shapes,
+                    });
+                }
+                if let Some(cache) = &self.frame_cache {
+                    for shape in &cache.shapes {
+                        clip_painter.add(shape.clone());
                     }
                 }
-
-                // 文字
-                for ft in &flat.texts {
-                    if !self.layer_visible(ft.layer) {
-                        continue;
-                    }
-                    let color = self.layer_color(scene, ft.layer, ft.color);
-                    draw_text(&clip_painter, center, &view, &ft.text, color);
+                if fast_render {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(120));
                 }
 
-                // 查找命中高亮
-                for (i, hit) in self.search_hits.iter().enumerate() {
-                    if let Some(t) = flat.texts.get(hit.text_index).map(|ft| &ft.text) {
+                // 查找命中高亮：只通过文字 BVH 查询视口内块，视口外命中完全不参与计算
+                let hl_limit = 200usize;
+                if !self.search_hit_set.is_empty() {
+                    let current_idx = self
+                        .search_hits
+                        .get(self.search_current)
+                        .map(|h| h.text_index);
+                    let mut hl_drawn = 0usize;
+                    flat.text_bvh.for_each_in_until(vis_bbox, |idx| {
+                        if hl_drawn >= hl_limit {
+                            return false;
+                        }
+                        if !self.search_hit_set.contains(&idx) {
+                            return true;
+                        }
+                        let t = &flat.texts[idx].text;
                         let s = view.world_to_screen(t.at);
                         let p = center + Vec2::new(s[0], s[1]);
+                        if !rect.expand(120.0).contains(p) {
+                            return true;
+                        }
+                        hl_drawn += 1;
                         let size = (t.height * view.scale) as f32;
                         let h = size.clamp(8.0, 60.0);
-                        // 按文本实际字符数估宽，并跟随旋转与对齐/valign
                         let chars = t.text.chars().count().max(1) as f32;
                         let w_px = (chars * size * 0.62).clamp(16.0, 4000.0);
                         let (x0, x1) = match t.halign {
@@ -1793,7 +2183,7 @@ impl eframe::App for CadviewApp {
                             rot(x1, y1),
                             rot(x0, y1),
                         ];
-                        let col = if i == self.search_current {
+                        let col = if Some(idx) == current_idx {
                             Color32::from_rgba_unmultiplied(255, 120, 0, 80)
                         } else {
                             Color32::from_rgba_unmultiplied(255, 200, 0, 50)
@@ -1803,7 +2193,8 @@ impl eframe::App for CadviewApp {
                             col,
                             Stroke::NONE,
                         ));
-                    }
+                        true
+                    });
                 }
 
                 // 测量：已定点、橡皮筋预览、吸附标记与读数
@@ -2023,14 +2414,14 @@ impl CadviewApp {
 /// 多图框/多簇图纸：按图元落点数量选出主体图框（初始取景用）。
 /// 画一条屏幕折线：dash 为像素长度 pattern（正=实段，负=空段；None 为实线）。
 fn draw_polyline(
-    painter: &egui::Painter,
+    shapes: &mut Vec<egui::Shape>,
     screen: &[Pos2],
     color: Color32,
     width: f32,
     dash: Option<&[f32]>,
 ) {
     let Some(pat) = dash else {
-        painter.add(egui::Shape::line(screen.to_vec(), Stroke::new(width, color)));
+        shapes.push(egui::Shape::line(screen.to_vec(), Stroke::new(width, color)));
         return;
     };
     if pat.is_empty() || screen.len() < 2 {
@@ -2060,7 +2451,10 @@ fn draw_polyline(
             if pat[idx % pat.len()] >= 0.0 {
                 let p0 = a + dir * t;
                 let p1 = a + dir * (t + step);
-                painter.line_segment([p0, p1], Stroke::new(width, color));
+                shapes.push(egui::Shape::line_segment(
+                    [p0, p1],
+                    Stroke::new(width, color),
+                ));
             }
             t += step;
             remaining -= step;
@@ -2077,40 +2471,41 @@ fn pick_main_sheet(scene: &Scene, flat: &flatten::FlatScene) -> Option<[f64; 4]>
     if scene.sheets.len() <= 1 {
         return None;
     }
+    let mut counts = vec![0usize; scene.sheets.len()];
     let inside = |p: [f64; 2], b: &[f64; 4]| {
         p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3]
     };
-    let mut best: Option<(usize, [f64; 4])> = None;
-    for s in &scene.sheets {
-        let b = &s.bbox;
-        let w = (b[2] - b[0]).max(0.0);
-        let h = (b[3] - b[1]).max(0.0);
-        if w <= 0.0 || h <= 0.0 {
-            continue;
-        }
-        let mut count = 0usize;
-        for pl in &flat.polylines {
-            if let Some(p) = pl.pts.first() {
-                if inside(*p, b) {
-                    count += 1;
+    // 单次遍历图元，对包含代表点的图框计数（保持在后台线程执行）。
+    for pl in &flat.polylines {
+        if let Some(&p) = pl.pts.first() {
+            for (i, s) in scene.sheets.iter().enumerate() {
+                if inside(p, &s.bbox) {
+                    counts[i] += 1;
                 }
             }
         }
-        for t in &flat.texts {
-            if inside(t.text.at, b) {
-                count += 1;
+    }
+    for t in &flat.texts {
+        for (i, s) in scene.sheets.iter().enumerate() {
+            if inside(t.text.at, &s.bbox) {
+                counts[i] += 1;
             }
-        }
-        for pt in &flat.points {
-            if inside(pt.at, b) {
-                count += 1;
-            }
-        }
-        if best.as_ref().map_or(true, |(c, _)| count > *c) {
-            best = Some((count, s.bbox));
         }
     }
-    best.filter(|(c, _)| *c > 0).map(|(_, b)| b)
+    for pt in &flat.points {
+        for (i, s) in scene.sheets.iter().enumerate() {
+            if inside(pt.at, &s.bbox) {
+                counts[i] += 1;
+            }
+        }
+    }
+    let best = counts
+        .iter()
+        .enumerate()
+        .filter(|(_, &c)| c > 0)
+        .max_by_key(|(_, &c)| c)
+        .map(|(i, _)| i);
+    best.map(|i| scene.sheets[i].bbox)
 }
 
 /// DWG 文件头版本 → 对应 AutoCAD 年份说明。
@@ -2134,78 +2529,315 @@ fn dwg_version_label(v: &str) -> &'static str {
 
 /// 实心填充：用 lyon 的 even-odd 填充三角化，按图层颜色半透明填充。
 fn draw_fills(
-    painter: &egui::Painter,
+    shapes: &mut Vec<egui::Shape>,
     center: Pos2,
     view: &View,
     scene: &Scene,
     flat: &flatten::FlatScene,
+    vis_bbox: [f64; 4],
+    max_fills: usize,
     dark: bool,
     visible: &dyn Fn(u16) -> bool,
     rgb_of: &dyn Fn(u16, Option<[u8; 3]>) -> [u8; 3],
 ) {
-    use lyon_tessellation::{
-        BuffersBuilder, FillOptions, FillTessellator, FillVertex, VertexBuffers,
-    };
     let _ = scene;
-    let mut tess = FillTessellator::new();
-    for fill in &flat.fills {
-        if !visible(fill.layer) {
-            continue;
+    let mut candidates: Vec<u32> = Vec::new();
+    flat.fill_bvh.for_each_in_until(vis_bbox, |idx| {
+        if candidates.len() >= max_fills * 4 {
+            return false;
         }
-        let mut builder = lyon_path::Path::builder();
-        for lp in &fill.loops {
-            let mut it = lp.iter();
-            let Some(p0) = it.next() else { continue };
-            let s0 = view.world_to_screen(*p0);
-            builder.begin(lyon_path::math::point(center.x + s0[0], center.y + s0[1]));
-            for p in it {
-                let s = view.world_to_screen(*p);
-                builder.line_to(lyon_path::math::point(center.x + s[0], center.y + s[1]));
-            }
-            builder.end(true);
+        let fill = &flat.fills[idx];
+        if visible(fill.layer) {
+            candidates.push(idx as u32);
         }
-        let path = builder.build();
-        let mut buffers: VertexBuffers<lyon_path::math::Point, u32> = VertexBuffers::new();
-        if tess
-            .tessellate_path(
-                &path,
-                &FillOptions::even_odd(),
-                &mut BuffersBuilder::new(&mut buffers, |v: FillVertex| v.position()),
-            )
-            .is_err()
+        true
+    });
+    if candidates.len() > max_fills {
+        // 按屏幕面积优先保留大的填充
+        candidates.select_nth_unstable_by(max_fills, |&a, &b| {
+            let sa = (flat.fills[a as usize].bbox[2] - flat.fills[a as usize].bbox[0])
+                * (flat.fills[a as usize].bbox[3] - flat.fills[a as usize].bbox[1]);
+            let sb = (flat.fills[b as usize].bbox[2] - flat.fills[b as usize].bbox[0])
+                * (flat.fills[b as usize].bbox[3] - flat.fills[b as usize].bbox[1]);
+            sb.total_cmp(&sa)
+        });
+        candidates.truncate(max_fills);
+    }
+    let mut drawn = 0usize;
+    for idx in candidates {
+        if drawn >= max_fills {
+            break;
+        }
+        let fill = &flat.fills[idx as usize];
+        if fill.bbox[2] < vis_bbox[0]
+            || fill.bbox[0] > vis_bbox[2]
+            || fill.bbox[3] < vis_bbox[1]
+            || fill.bbox[1] > vis_bbox[3]
         {
             continue;
         }
-        if buffers.indices.is_empty() {
-            continue;
+        if draw_fill_one(shapes, center, view, fill, dark, rgb_of) {
+            drawn += 1;
         }
-        let c = adapt_color(rgb_of(fill.layer, fill.color), dark);
-        let col = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 110);
-        let mut mesh = egui::Mesh::default();
-        mesh.vertices.reserve(buffers.vertices.len());
-        for p in &buffers.vertices {
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: egui::pos2(p.x, p.y),
-                uv: egui::epaint::WHITE_UV,
-                color: col,
-            });
-        }
-        mesh.indices.extend_from_slice(&buffers.indices);
-        painter.add(egui::Shape::mesh(mesh));
     }
 }
 
-fn draw_text(painter: &egui::Painter, center: Pos2, view: &View, t: &Text, color: Color32) {
+/// 单个实心填充三角化并写入形状列表。
+fn draw_fill_one(
+    shapes: &mut Vec<egui::Shape>,
+    center: Pos2,
+    view: &View,
+    fill: &flatten::FlatFill,
+    dark: bool,
+    rgb_of: &dyn Fn(u16, Option<[u8; 3]>) -> [u8; 3],
+) -> bool {
+    use lyon_tessellation::{
+        BuffersBuilder, FillOptions, FillTessellator, FillVertex, VertexBuffers,
+    };
+    let mut tess = FillTessellator::new();
+    let mut builder = lyon_path::Path::builder();
+    for lp in &fill.loops {
+        let mut it = lp.iter();
+        let Some(p0) = it.next() else { continue };
+        let s0 = view.world_to_screen(*p0);
+        builder.begin(lyon_path::math::point(center.x + s0[0], center.y + s0[1]));
+        for p in it {
+            let s = view.world_to_screen(*p);
+            builder.line_to(lyon_path::math::point(center.x + s[0], center.y + s[1]));
+        }
+        builder.end(true);
+    }
+    let path = builder.build();
+    let mut buffers: VertexBuffers<lyon_path::math::Point, u32> = VertexBuffers::new();
+    if tess
+        .tessellate_path(
+            &path,
+            &FillOptions::even_odd(),
+            &mut BuffersBuilder::new(&mut buffers, |v: FillVertex| v.position()),
+        )
+        .is_err()
+    {
+        return false;
+    }
+    if buffers.indices.is_empty() {
+        return false;
+    }
+    let c = adapt_color(rgb_of(fill.layer, fill.color), dark);
+    let col = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 110);
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(buffers.vertices.len());
+    for p in &buffers.vertices {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: egui::pos2(p.x, p.y),
+            uv: egui::epaint::WHITE_UV,
+            color: col,
+        });
+    }
+    mesh.indices.extend_from_slice(&buffers.indices);
+    shapes.push(egui::Shape::mesh(mesh));
+    true
+}
+
+/// 单个块实例的绘制配额：按实例屏幕包围盒尺寸线性缩放并限幅。
+/// 只依赖自身尺寸（平移时不变），避免可见实例数量变化导致图元闪烁。
+fn lazy_item_quota(score: f32, div: f64, min: usize, max: usize) -> usize {
+    let n = ((score.max(0.0) as f64) / div).round() as usize;
+    n.clamp(min, max)
+}
+
+/// 用实例变换把本地包围盒转到世界坐标。
+fn xf_bbox(bbox: &[f64; 4], xf: &cv_render::Xform) -> [f64; 4] {
+    let pts = [
+        [bbox[0], bbox[1]],
+        [bbox[2], bbox[1]],
+        [bbox[2], bbox[3]],
+        [bbox[0], bbox[3]],
+    ];
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for p in pts {
+        let q = xf.apply(p);
+        b[0] = b[0].min(q[0]);
+        b[1] = b[1].min(q[1]);
+        b[2] = b[2].max(q[0]);
+        b[3] = b[3].max(q[1]);
+    }
+    b
+}
+
+/// 把块本地坐标折线经实例变换投影到屏幕并写入形状列表。
+#[allow(clippy::too_many_arguments)]
+fn emit_xformed_polyline(
+    shapes: &mut Vec<egui::Shape>,
+    screen_scratch: &mut Vec<Pos2>,
+    center: Pos2,
+    view: &View,
+    cull: Rect,
+    scene: &Scene,
+    pl: &flatten::FlatPolyline,
+    xf: &cv_render::Xform,
+    visible: &dyn Fn(u16) -> bool,
+    color_of: &dyn Fn(u16, Option<[u8; 3]>) -> Color32,
+) -> bool {
+    if !visible(pl.layer) {
+        return false;
+    }
+    let color = color_of(pl.layer, pl.color);
+    let screen = screen_scratch;
+    screen.clear();
+    let mut min = Vec2::splat(f32::INFINITY);
+    let mut max = Vec2::splat(f32::NEG_INFINITY);
+    for p in &pl.pts {
+        let w = xf.apply(*p);
+        let s = view.world_to_screen(w);
+        let sp = Pos2::new(center.x + s[0], center.y + s[1]);
+        if !sp.x.is_finite() || !sp.y.is_finite() {
+            continue;
+        }
+        min.x = min.x.min(sp.x);
+        min.y = min.y.min(sp.y);
+        max.x = max.x.max(sp.x);
+        max.y = max.y.max(sp.y);
+        screen.push(sp);
+    }
+    if screen.len() < 2 {
+        return false;
+    }
+    let bbox = Rect::from_min_max(Pos2::new(min.x, min.y), Pos2::new(max.x, max.y));
+    if !cull.intersects(bbox) {
+        return false;
+    }
+    if bbox.width() < 0.5 && bbox.height() < 0.5 {
+        return false;
+    }
+    let layer = scene.layers.get(pl.layer as usize);
+    let lt_name = pl
+        .linetype
+        .as_deref()
+        .unwrap_or_else(|| layer.map(|l| l.linetype.as_str()).unwrap_or("CONTINUOUS"));
+    let lw = pl
+        .lineweight
+        .filter(|v| *v > 0.0)
+        .or_else(|| layer.map(|l| l.lineweight).filter(|v| *v > 0.0))
+        .unwrap_or(-3.0);
+    let w = cv_render::lineweight_px(lw);
+    let dash = cv_render::linetype_pattern(lt_name)
+        .map(|p| cv_render::dash_px(&p, view.scale));
+    draw_polyline(shapes, screen, color, w, dash.as_deref());
+    true
+}
+
+/// 把一条世界坐标折线投影到屏幕并写入形状列表（视口外直接跳过）。
+fn emit_flat_polyline(
+    shapes: &mut Vec<egui::Shape>,
+    screen_scratch: &mut Vec<Pos2>,
+    center: Pos2,
+    view: &View,
+    cull: Rect,
+    scene: &Scene,
+    pl: &flatten::FlatPolyline,
+    visible: &dyn Fn(u16) -> bool,
+    color_of: &dyn Fn(u16, Option<[u8; 3]>) -> Color32,
+) -> bool {
+    if !visible(pl.layer) {
+        return false;
+    }
+    let color = color_of(pl.layer, pl.color);
+    let screen = screen_scratch;
+    screen.clear();
+    let mut min = Vec2::splat(f32::INFINITY);
+    let mut max = Vec2::splat(f32::NEG_INFINITY);
+    for w in &pl.pts {
+        let s = view.world_to_screen(*w);
+        let p = Pos2::new(center.x + s[0], center.y + s[1]);
+        if !p.x.is_finite() || !p.y.is_finite() {
+            continue;
+        }
+        min.x = min.x.min(p.x);
+        min.y = min.y.min(p.y);
+        max.x = max.x.max(p.x);
+        max.y = max.y.max(p.y);
+        screen.push(p);
+    }
+    if screen.len() < 2 {
+        return false;
+    }
+    let bbox = Rect::from_min_max(Pos2::new(min.x, min.y), Pos2::new(max.x, max.y));
+    if !cull.intersects(bbox) {
+        return false;
+    }
+    if bbox.width() < 0.5 && bbox.height() < 0.5 {
+        return false;
+    }
+    let layer = scene.layers.get(pl.layer as usize);
+    let lt_name = pl
+        .linetype
+        .as_deref()
+        .unwrap_or_else(|| layer.map(|l| l.linetype.as_str()).unwrap_or("CONTINUOUS"));
+    let lw = pl
+        .lineweight
+        .filter(|v| *v > 0.0)
+        .or_else(|| layer.map(|l| l.lineweight).filter(|v| *v > 0.0))
+        .unwrap_or(-3.0);
+    let w = cv_render::lineweight_px(lw);
+    let dash = cv_render::linetype_pattern(lt_name)
+        .map(|p| cv_render::dash_px(&p, view.scale));
+    draw_polyline(shapes, screen, color, w, dash.as_deref());
+    true
+}
+
+/// 测量吸附：只在光标附近查询 BVH，避免遍历全图百万级候选点。
+fn find_snap(flat: &flatten::FlatScene, w: [f64; 2], tol: f64) -> Option<[f64; 2]> {
+    if !(tol > 0.0 && tol.is_finite()) {
+        return None;
+    }
+    let tol2 = tol * tol;
+    let mut best: Option<([f64; 2], f64)> = None;
+    let mut consider = |p: [f64; 2]| {
+        let dx = p[0] - w[0];
+        let dy = p[1] - w[1];
+        let d2 = dx * dx + dy * dy;
+        if d2 <= tol2 && best.map_or(true, |(_, bd)| d2 < bd) {
+            best = Some((p, d2));
+        }
+    };
+    let q = [w[0] - tol, w[1] - tol, w[0] + tol, w[1] + tol];
+    flat.poly_bvh.for_each_in(q, |idx| {
+        let pts = &flat.polylines[idx].pts;
+        if let Some(p) = pts.first() {
+            consider(*p);
+        }
+        if pts.len() > 1 {
+            if let Some(p) = pts.last() {
+                consider(*p);
+            }
+        }
+    });
+    flat.text_bvh.for_each_in(q, |idx| consider(flat.texts[idx].text.at));
+    flat.point_bvh.for_each_in(q, |idx| consider(flat.points[idx].at));
+    best.map(|(p, _)| p)
+}
+
+fn text_shape(
+    painter: &egui::Painter,
+    center: Pos2,
+    view: &View,
+    t: &Text,
+    color: Color32,
+    min_px: f64,
+) -> Option<egui::Shape> {
     if t.text.trim().is_empty() {
-        return;
+        return None;
     }
     let size_px = t.height * view.scale;
-    if !(size_px >= 5.0) || size_px > 400.0 {
-        return;
+    if !(size_px >= min_px) {
+        return None;
     }
+    // 超过上限时不再整条丢弃（否则放大后标注文字全消失），改为夹取到
+    // 安全字号；超出视口的文字已由 BVH 剔除，不会再出现百万级文字布局。
+    let draw_px = size_px.min(400.0) as f32;
     let s = view.world_to_screen(t.at);
     let pos = Pos2::new(center.x + s[0], center.y + s[1]);
-    let font = FontId::proportional(size_px as f32);
+    let font = FontId::proportional(draw_px);
     let h_align = match t.halign {
         1 => egui::Align::Center,
         2 => egui::Align::Max,
@@ -2218,11 +2850,19 @@ fn draw_text(painter: &egui::Painter, center: Pos2, view: &View, t: &Text, color
     };
     let align = egui::Align2([h_align, v_align]);
     if t.rotation.abs() < 1e-4 {
-        painter.text(pos, align, &t.text, font, color);
+        let galley = painter.layout_no_wrap(t.text.clone(), font, color);
+        if galley.is_empty() {
+            return None;
+        }
+        let rect = align.anchor_size(pos, galley.size());
+        Some(egui::Shape::galley(rect.min, galley, color))
     } else {
         let galley = painter.layout(t.text.clone(), font, color, f32::INFINITY);
+        if galley.is_empty() {
+            return None;
+        }
         let mut ts = egui::epaint::TextShape::new(pos, galley, color);
         ts.angle = -(t.rotation as f32);
-        painter.add(egui::Shape::Text(ts));
+        Some(egui::Shape::Text(ts))
     }
 }
