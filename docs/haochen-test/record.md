@@ -1,0 +1,197 @@
+# 浩辰（GstarCAD）图纸测试记录
+
+topic: HAOCHEN-TEST
+触发：测试浩辰/GstarCAD 图纸、复验兼容性或追加测试结论时读这份记录。
+复检：每次发版前；无新样本时最长 90 天
+沉淀：本目录只保留测试证据与结论；通用支持说明归口 `docs/tianzheng-haochen.md`，此处不复述规则。
+
+## 测试版本与环境
+
+- 日期：2026-12-24
+- KURISUcad：v0.3.0（初测提交 `8a2f4b0`）；界面/大图渲染修复在 v0.3.1 发布
+- 侧车：`D:\liang.jiwei\Documents\kurisuCAD\gocad.exe`（v0.3.0）
+  - sha256：`17b20f04e54cd80546ac6bb841a69815ee09af219a3b84e75ea4b323a98f8589`
+- 验证工具：从 v0.3.0 源码构建的 `cv-cli`（`cargo build --release -p cv-cli --bin cv-cli`）
+- 原始报告：`verify-20261224.json`
+- 渲染图目录：`renders/`
+
+## 测试方法
+
+1. 用 `cv-cli verify` 调侧车解析 4 个桌面 GstarCAD 样本，检查状态、实体数、序列化数、跳过数、图层、图框、代理与第三方类名统计。
+2. 用 `cv-cli render --width 1600` 逐个导出 PNG，检查能否成功出图。
+3. 保存原始 JSON 与 PNG 作为证据；本记录中的数字均来自该 JSON 与渲染产物。
+
+重跑命令示例：
+
+```bash
+cd /c/Users/liang.jiwei/Projects/kurisucad
+cargo build --release -p cv-cli --bin cv-cli
+CADVIEW_GOCAD='D:\liang.jiwei\Documents\kurisuCAD\gocad.exe' \
+  ./target/release/cv-cli.exe verify \
+  'D:\liang.jiwei\Desktop\2023610-R#-XBGF.dwg' \
+  'D:\liang.jiwei\Desktop\2023610-K1K3#-XBGF.dwg' \
+  'D:\liang.jiwei\Desktop\K1.dwg' \
+  'D:\liang.jiwei\Desktop\K1K1铺装整合版(1)0_t3(1).dwg' \
+  --out docs/haochen-test/verify-20261224.json
+```
+
+## 样本
+
+4 个文件均位于 `D:\liang.jiwei\Desktop\`，DWG 版本均为 AC1018，文件内 ProductInformation 标明 `name="GstarCAD"`、公司为苏州浩辰软件股份有限公司，确认为浩辰保存的图纸。
+
+| 文件 | 大小（字节） | 修改时间 | 类型/版本 | sha256 |
+| --- | ---: | --- | --- | --- |
+| `2023610-R#-XBGF.dwg` | 23805806 | 2026-10-10 09:52:20 | AC1018，GstarCAD | `8d3095ea27a4dc2c1c30878a9e1335acea8ebccb370de8ba705f292f2f5c51cb` |
+| `2023610-K1K3#-XBGF.dwg` | 16006534 | 2026-09-09 17:33:33 | AC1018，GstarCAD | `e8d14b3d21098669eeb0c35857a6dac52c0981b8d1930b9b4d6287f91bc9aef9` |
+| `K1.dwg` | 1936085 | 2026-09-02 16:30:51 | AC1018，GstarCAD | `0fb6c5e3e4d56f0f93bfc8e2182c1488920b9c6a09c5096d97bc2d8405ce0b1b` |
+| `K1K1铺装整合版(1)0_t3(1).dwg` | 18845560 | 2026-08-21 14:27:44 | AC1018，GstarCAD | `3feab3cdad0dc6bf05156bd86d23cad7928bbc7bd2f65825fb647e8c38986dd2` |
+
+## 验证结果
+
+汇总：`total=4`，`ok=4`，`failed=0`。全部能完成解析并有可绘制实体（无静默空图）。
+
+| 文件 | status | entities | serialized | skipped | texts | layers | sheets | proxy_entities | proxy_rendered | elapsed_ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `2023610-R#-XBGF.dwg` | ok | 95550 | 95466 | 84 | 49373 | 2515 | 5 | 0 | 0 | 14339 |
+| `2023610-K1K3#-XBGF.dwg` | ok | 55036 | 55011 | 25 | 25458 | 950 | 4 | 0 | 0 | 10079 |
+| `K1.dwg` | ok | 19530 | 19495 | 35 | 18444 | 223 | 1 | 0 | 0 | 4819 |
+| `K1K1铺装整合版(1)0_t3(1).dwg` | ok | 70340 | 70338 | 2 | 43629 | 1138 | 9 | 0 | 0 | 10220 |
+
+### 按类型统计（by_kind）
+
+- `2023610-R#-XBGF.dwg`：line 37029、polyline 28725、text 12354、hatch 5254、insert 4395、arc 2949、circle 2777、dimension 1512、mtext 270、point 75、leader 49、solid 37、spline 28、ellipse 12、skipped_other 84。
+- `2023610-K1K3#-XBGF.dwg`：line 20922、polyline 15278、text 6110、hatch 6066、insert 2271、circle 2105、arc 1537、dimension 375、mtext 136、ellipse 120、point 32、solid 28、leader 25、spline 6、skipped_other 25。
+- `K1.dwg`：polyline 7996、text 5600、line 3892、insert 774、hatch 735、arc 228、circle 153、dimension 43、mtext 31、point 30、solid 6、spline 4、leader 3、skipped_other 35。
+- `K1K1铺装整合版(1)0_t3(1).dwg`：line 24206、polyline 23565、text 11734、insert 5397、circle 2210、arc 1646、dimension 1171、mtext 176、ellipse 120、leader 36、point 32、solid 30、spline 15、skipped_other 2。
+
+### 第三方类名（CLASSES 统计，不代表存在对应实体）
+
+- `2023610-R#-XBGF.dwg`：共 4 个（AEC 2 个，TCH 2 个：`TCH_DBCONFIG`、`TCH_GROUPIDCONFIG`），实际代理实体 0。
+- `2023610-K1K3#-XBGF.dwg`：共 209 个（AEC 207 个，TCH/TDB 2 个：`TCH_DBCONFIG`、`TDBINTERFACERECORD`），实际代理实体 0。
+- `K1.dwg`：0 个。
+- `K1K1铺装整合版(1)0_t3(1).dwg`：0 个。
+
+## 渲染结果
+
+4 个样本均成功导出 1600px 宽 PNG，渲染图保存在 `renders/`；目视检查出图非空白，线、填充、圆、文字均有内容。
+
+| 文件 | 渲染耗时（ms） | PNG 字节数 | 渲染图 |
+| --- | ---: | ---: | --- |
+| `2023610-R#-XBGF.dwg` | 34540 | 324451 | `renders/2023610-R#-XBGF.png` |
+| `2023610-K1K3#-XBGF.dwg` | 37916 | 195001 | `renders/2023610-K1K3#-XBGF.png` |
+| `K1.dwg` | 9381 | 314931 | `renders/K1.png` |
+| `K1K1铺装整合版(1)0_t3(1).dwg` | 36902 | 209947 | `renders/K1K1铺装整合版(1)0_t3(1).png` |
+
+## 诊断结论
+
+- 4/4 `ok`，且 `serialized + skipped = entities`，无静默空图。
+- 4 个样本 `proxy_entities=0`、`proxy_rendered=0`，未遇到需要解码代理图形的实体。
+- 两个总图文件虽在 CLASSES 中声明了 AEC/TCH 类名，但模型空间没有对应自定义实体；K1 与 t3 铺装图 CLASSES 为空。
+- `skipped_other` 计数：R# 84、K1K3# 25、K1 35、K1K1 t3 2。
+  - K1K1 t3 的 2 个已定位：`BLOCK`（句柄 `0x20`，块名 `*Model_Space`）与 `ENDBLK`（句柄 `0x21`），均为模型空间块边界结构标记，无几何字段；侧车不序列化它们是正确的，不是缺图元。
+  - 其余 3 个样本的 `skipped_other` 尚未逐个定位。
+- 渲染验证的是侧车出图；KURISUcad 界面的交互测试尚未执行。
+
+## 待验证 / 未覆盖
+
+- GUI 交互：打开、图层开关/独显、距离/面积测量、文字搜索与跳转放大、PNG/SVG/PDF/拆图 PDF 导出、图框跳转、最近文件下拉。
+- 除 K1K1 t3 的两个块标记外，其余 `skipped_other` 的具体实体类型与出图影响。
+- 与浩辰原图显示结果逐项比对（文字、标注、填充、图层颜色）。
+- 更多浩辰垂直产品样本（`GCAD*` 自定义对象、带代理图形或无代理图形的文件）。
+- 本记录只覆盖桌面这 4 个样本，不构成对全部浩辰文件的结论。
+
+## 界面问题记录（2026-12-24）
+
+- 用户反馈：打开 K1K1 铺装图后缩放，标注文字显示异常并最终窗口冻结。
+- 复现分析：该图块展开后 `flat.polylines=3744229`、`flat.texts=2200963`；原界面每帧遍历全部折线和全部文字，且文字只按字号 5..400px 过滤、不做视口剔除；缩放后百万级文字同时做字形布局导致卡死，字号超过 400px 的文字又被直接丢弃导致标注消失。
+- 本地修复（`crates/cv-app`）：新增折线/文字/点空间索引 BVH 按视口查询；文字包围盒投影剔除；字号超上限改为夹取而不是丢弃；大图增加最小可见尺寸 LOD 与文字每帧预算（4000 条）。
+- 追加定位：截图里的超大 `P1/P2/P3/P4` 文字来自 INSERT 的 ATTRIB。侧车输出的属性坐标/字高已在父块坐标系中（例如 h=75、插入缩放 30 后仍是 75），旧展平代码又套了一次 `child_xf`，把属性文字放大到 2250（30 倍）并错位。
+- 修复：`flatten_entity` 的 attribs 改为只叠加祖先变换 `xf`，不再叠加当前 INSERT 的 `child_xf`；新增单测 `insert_attribs_are_not_scaled_twice`。修复后属性文本最大高度由 900000 降为正常范围，P2 属性高度 2250 -> 75。
+- 追加反馈：用户反馈标注文字重复出现（每格同时有静态文字和属性文字，另有 6 对整块重复插入）。
+- 修复：展平后新增 `dedupe_texts`，按文字内容 + 位置在 0.8×字高内（字号同量级）去重，字号更大的优先保留；新增单测 `dedupes_near_duplicate_text_labels`。
+- 追加反馈：用户反馈刚才死机，稳定性和运行效率仍需提升。
+- 优化（稳定/性能）：
+  - BVH 构建改为 Morton 空间排序 + 固定叶子批量建树（只扫图元两次、排序一次），实测 K1K1 `flatten` 41.16s -> 11.35s。
+  - 文本去重移到展平过程中，K1K1 展平文字 2200963 -> 817921，避免先存百万重复文字；模型空间完全重合的无属性 INSERT 跳过（K1K1 跳过 39 个）。
+  - 删除 1085 万个 `snap` 候选点（约 173MB），测量吸附改为按光标附近 BVH 局部查询。
+  - 主图框计算移入后台线程（load_scene），避免加载完成瞬间 UI 线程扫描百万图元；加载完释放 NDJSON 字符串内存。
+  - 渲染增加每帧预算：交互中最多 6000 折线/350 文字，停下 120ms 后自动补一帧 25000 折线/1500 文字；避免缩放拖动时几万图元把界面拖死。
+  - 搜索改为直接遍历展平文字引用，不再克隆整份文本。
+  - 展平增加硬上限（折线 400 万、文字 120 万），超限时状态栏/日志提示，防止异常图纸打满内存。
+- 追加要求：用户强调重点是不死机，非显示范围不要渲染、分块并继续找提升空间。
+- 分块/剔除强化：
+  - 实心填充新增 `FlatFill.bbox` 与 `fill_bvh`，绘制前只查询视口相交块并严格剔除视口外填充，按面积优先限制在 200 个/帧（交互中 60）。
+  - 折线/文字继续使用 Morton BVH 空间分块查询视口矩形；折线每帧上限降为 6000（交互中 1500），文字 600（交互中 120），点 1500（交互中 400）；交互结束后 120ms 补一帧完整细节。
+  - 搜索命中高亮只画视口内且最多 300 个（交互中 80），最多扫描 5000 个命中；测量吸附只在光标附近查询 BVH。
+  - 折线绘制的屏幕坐标复用临时缓冲，减少每帧分配。
+- 验证：`cargo test -p cv-app --release` 11/11 通过；新 `cadview.exe` 已替换到 `D:\liang.jiwei\Documents\kurisuCAD\cadview.exe`（sha256 `216e60f9...`）。实际界面复测待用户确认。
+- 后续潜力：当前仍有完整展平 3475974 条折线、817921 文字；最大优化方向是块实例按需渲染/瓦片缓存（只展开可见视口内的块实例，避免全图展开），以及文字字形缓存/瓦片式离屏底图缓存；需较大改造，本轮先用视口分块剔除与每帧预算保证不卡死。
+- 追加要求：继续优化渲染管线，确保视口外图元完全不参与计算，并添加帧间缓存防止重复构建。
+- 渲染管线优化：
+  - 新增 `FrameCache`/`FrameCacheKey`：缓存已构建的 egui 形状（填充 mesh、折线、点、文字 galley），key 包含视图中心/缩放、画布矩形、主题、图层可见哈希、交互/完整细节档位；命中时直接复用，不再查询 BVH/投影/布局文字/三角化填充。鼠标移动重绘时复用交互档缓存，停止 120ms 后补一帧完整细节并缓存。
+  - 视口外完全不参与：折线/文字/点/填充全部先经各自 BVH 视口查询并严格 bbox/点相交剔除；搜索高亮改为通过 `text_bvh` 只查视口内命中（不再遍历全部命中）；测量吸附只查光标附近 BVH。
+  - 缓存加载新图时清空；图层开关（哈希变化）、主题/窗口尺寸/缩放平移变化自动失效重建。
+- 验证：`cargo test -p cv-app --release` 11/11 通过；新 `cadview.exe` 已替换到 `D:\liang.jiwei\Documents\kurisuCAD\cadview.exe`（sha256 `15aba04e...`）。实际界面复测待用户确认。
+- 追加实现：块实例按需展开 / 实例缓存。
+  - 预估块展开几何超过 400,000 时启用惰性几何：只全量展平文字（搜索/标注/高亮仍完整）和模型空间直接图元，块内几何不预展开。
+  - `LazyGeometry`：为顶层 INSERT 建根 BVH；递归拆分大块（>2000 图元不整块缓存，继续下拆到子块/直接几何段）；视口内命中且屏幕尺寸达到 LOD 阈值的块实例才展开。
+  - 块实例缓存 `LazyCache`：key=块句柄+实例变换+部分标记；整块展开结果按块缓存，缓存内图元按世界尺寸降序排序；FIFO 淘汰，上限 384 项/160,000 图元；当前帧活跃项不被淘汰。
+  - 绘制按可见实例数量均匀配额出图，避免限额都被第一个块吃掉；帧间缓存继续复用已构建形状。
+- K1K1 实测：预估展开几何 3,479,893；`flatten` 11.35s → 6.54s；直接展平折线 3,475,974 → 51,828；文字仍 817,921；截图视口命中 30 个实例，首次查询+展开缓存 111ms，缓存折线 39,151 条。
+- 验证：`cargo test -p cv-app --release` 12/12 通过（新增 `lazy_geometry_caches_visible_block_instances`）；新 `cadview.exe` 已替换到 `D:\liang.jiwei\Documents\kurisuCAD\cadview.exe`（sha256 `49dbbc0c...`）。实际界面复测待用户确认。
+- 继续优化视口剔除与帧间缓存：
+  - 视口范围从 10% 留边收紧为仅多留 8 屏幕像素，减少视口外一圈块实例参与查询/展开。
+  - BVH 新增可提前终止遍历 `for_each_in_until` / `for_each_in_where_until`：折线候选、文字候选、填充候选、点、搜索高亮、惰性根块收集达到候选上限后立即停止，不再扫完整个视口/全图。
+  - 惰性块实例按帧限时展开：交互中 4ms、停稳后 24ms；未展开完的下一帧继续，不把帧缓存写入半成品，补齐后才缓存帧形状，避免首次进入密集区域卡顿。
+- 验证：`cargo test -p cv-app --release` 12/12 通过；新 `cadview.exe` 已替换到 `D:\liang.jiwei\Documents\kurisuCAD\cadview.exe`（sha256 `284eb350...`）。
+- 用户反馈：速度快了但画面闪烁，实体一会儿显示一会儿不显示。
+- 闪烁根因：
+  - `pointer_active` 把任意鼠标微动都判成交互档，导致绘制预算和帧缓存 key 在“交互档/完整档”之间反复切换，图元成批闪现/消失。
+  - 惰性块实例按帧限时展开时，绘制配额按已处理项数计算；新实例加入后配额缩小，已绘制图元反而变少。
+- 修复：
+  - 绘制预算改为固定档（3000 折线/300 文字/120 填充/800 点/128 惰性实例/1800 惰性折线）；帧缓存 key 去掉 `fast`；鼠标移动不再触发细节切换，只有真正拖动/缩放后才用 4ms 限时展开，停稳后 24ms 渐进补齐。
+  - 惰性实例配额改为按完整可见实例数固定计算；限时展开跳过的帧只暂不画未展开项，已展开项每帧稳定保留，不出现“先画后消失”；缓存补齐后才写帧缓存。
+- 验证：`cargo test -p cv-app --release` 12/12 通过；新 `cadview.exe` 已替换到 `D:\liang.jiwei\Documents\kurisuCAD\cadview.exe`（sha256 `9ee54bd1...`）。
+- 用户反馈：该视图拖动时视口内实体仍会一会儿显示一会儿消失（未移出视口）。
+- 复现统计（截图视图 center=1638858.15,-4531770.39 scale=0.677）：可见折线 1128（<旧上限3000）、可见文字 575（>旧上限300）、惰性实例 35（缓存折线 50105）。
+- 根因：
+  - 文字全局 top300 截断：拖动时新文字进入视口就会把旧文字挤出前 300，导致标签闪现。
+  - 折线全局 top3000 截断有同样问题。
+  - 惰性块实例每项配额按可见实例数 N 计算（1800/N）：拖动时边缘实例增减导致 N 变化，所有实例配额一起变，已显示的线消失/重现。
+- 修复：
+  - 折线/文字改为固定世界瓦片（384 屏幕像素）内固定配额：折线每瓦片 250、文字每瓦片 100，并按屏幕尺寸 + 索引稳定排序；同一瓦片内选中集合不随其它瓦片进出变化。
+  - 惰性块实例改为每实例固定上限（折线 64、填充 16、点 16，最多 96 实例），不再依赖当前可见实例总数；已有实例绘制集合固定不变。
+  - 交互限时展开预算 4ms→8ms，减少边缘新实例尚未缓存造成的短暂缺块。
+- 验证：`cargo test -p cv-app --release` 12/12 通过；新 `cadview.exe` 已替换到 `D:\liang.jiwei\Documents\kurisuCAD\cadview.exe`（sha256 `7263ea82...`）。
+- 录屏分析（用户操作视频，视图缩放约 0.016）：
+  - 该视图实际可见待绘制折线 2519 条、文字 69 条、**惰性块实例 1136 个**；旧上限仅 96 个，导致大部分块实例被截断，拖动时入选的 96 个变化 → 成片实体闪现/消失。
+  - 旧实现还按实例缓存整棵子树（每个实例一份），存在缓存淘汰和逐帧限时展开，拖动时新进入实例需要重建。
+- 修复：
+  - 改为 **块定义级本地几何缓存**：同一块定义只展开一份本地坐标几何（`local_cache: (block, part)`），所有实例复用；绘制时按实例变换投影到视口，不再为每个实例复制/淘汰世界坐标几何，也不再渐进缺失。
+  - 惰性实例收集上限提高到 4096（覆盖该视图 1136 实例），排序用分数 + key 稳定 tie；不再因截断换实例。
+  - 每实例绘制配额只由该实例自身屏幕包围盒尺寸决定（折线 `clamp(score/20, 2..64)`，填充/点 `clamp(score/80, 1..16)`），平移时不变，不依赖其它实例数量。
+- 验证：`cargo test -p cv-app --release` 12/12 通过；新 `cadview.exe` 已替换到 `D:\liang.jiwei\Documents\kurisuCAD\cadview.exe`（sha256 `1e365c15...`）。
+
+## 回滚
+
+本记录是新增测试留档，不影响程序数据；回滚命令如下（已在临时副本上实跑验证）：
+
+```bash
+# 还原记录正文到初版快照
+cp docs/haochen-test/archive/record-20261224-1200.md docs/haochen-test/record.md
+# 如需彻底移除本次测试记录（保留仓库代码不受影响）
+rm -rf docs/haochen-test
+```
+
+## 验收
+
+```bash
+python docs/haochen-test/check_HAOCHEN-TEST.py
+```
+
+退出码：0 = 过；1 = 破；2 = 未查。期望输出：`过：4/4 样本 ok...`。
+
+## 归口
+
+- 通用支持说明与导出 T3 步骤：`docs/tianzheng-haochen.md`（不在本记录复制规则）。
+- 本主题唯一权威测试记录：本文件（topic `HAOCHEN-TEST`）。

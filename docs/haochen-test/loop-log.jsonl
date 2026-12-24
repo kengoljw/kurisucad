@@ -1,0 +1,20 @@
+{"date":"2026-12-24","doc":"record.md","ring":"触发","what":"建立浩辰 GstarCAD 图纸测试记录，明确测试/复验触发条件","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"执行","what":"初版落稿并保存 archive/record-20261224-1200.md 快照","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"验收","what":"check_HAOCHEN-TEST.py 退 0（4/4 ok，记录与原始 JSON 一致）","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"留痕","what":"初版记录落稿：4 个桌面 GstarCAD AC1018 样本 verify 与渲染结果","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"复检","what":"本次测试即首轮复检：4/4 ok，渲染 4/4 成功，无代理实体","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"处置","what":"回滚步骤已在临时副本验证：从 archive 还原正文/移除测试目录","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"归口","what":"通用支持说明仍以 docs/tianzheng-haochen.md 为唯一权威，本记录不复制支持规则","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"沉淀","what":"记录测试方法：cv-cli verify + render，并用原始 JSON 与 PNG 留证；待补 GUI 交互测试","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"留痕","what":"补记：K1K1 t3 的 2 个 skipped_other 定位为 BLOCK(*Model_Space, 句柄0x20) 与 ENDBLK(句柄0x21) 结构标记，无几何","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"留痕","what":"补记 K1K1 界面缩放卡死问题：根因为百万级块展开折线/文字全量遍历且文字不做视口剔除，已新增 BVH 视口索引、字号夹取与 LOD 并重建安装目录 cadview.exe","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"留痕","what":"追加修复：ATTRIB 属性坐标/字高已在父块坐标系，flatten 不再重复套当前 INSERT 缩放（P2 属性 2250->75，修复超大标注文字）；单测 10/10 通过并更新安装目录 cadview.exe","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"留痕","what":"修复标注文字重复：展平后 dedupe_texts 按文字内容+0.8×字高邻近去重，字号更大优先；单测 11/11 通过，更新安装目录 cadview.exe（sha256 c92fc9cd...）","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"留痕","what":"稳定性/性能优化：Morton BVH 41.16s->11.35s；文字 2.2M->818k；移除 1085 万 snap 点改 BVH 查询；主图框后台计算；渲染交互低细节+停顿补帧；展平硬上限；搜索零克隆。单测 11/11+2/2 通过，更新 cadview.exe sha256 eb74392e...","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"留痕","what":"按用户要求强化视口分块剔除：填充新增 bbox+fill_bvh 只画视口内并按面积限 200 个/帧；折线 6000/1500、文字 600/120、点 1500/400、高亮 300/80；交互后 120ms 补帧；折线复用缓冲。单测 11/11 通过，更新 cadview.exe sha256 216e60f9...；记录后续块实例按需渲染潜力","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"留痕","what":"渲染管线缓存优化：新增 FrameCache 帧间复用已构建形状（key 含视图/矩形/主题/图层/细节档），搜索高亮改 text_bvh 仅视口内命中，所有图元严格视口剔除；单测 11/11 通过，更新 cadview.exe sha256 15aba04e...","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"留痕","what":"实现块实例按需展开/实例缓存：预估>40万启用惰性几何；顶层INSERT BVH+大块递归下拆+实例LazyCache(LRU上限384/160k) +均匀配额绘制；K1K1 flatten 11.35s->6.54s，直接折线3.48M->5.18万，文字817921；单测12/12通过；更新 cadview.exe sha256 49dbbc0c...","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"留痕","what":"继续优化视口剔除与帧间缓存：视口留边收紧为8px；BVH新增提前终止遍历用于折线/文字/填充/点/高亮/惰性根块；惰性块实例每帧限时展开(交互4ms/停稳24ms)且未完成不写帧缓存；单测12/12通过；更新 cadview.exe sha256 284eb350...","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"留痕","what":"修复画面闪烁/实体闪隐：预算固定不随鼠标移动切换；帧缓存key去掉fast；惰性实例配额按完整可见数固定；未展开项仅暂不绘制、已展开项稳定保留；单测12/12通过；更新 cadview.exe sha256 9ee54bd1...","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"留痕","what":"修复拖动视口内图元闪现：折线/文字改固定世界瓦片固定配额+稳定排序；惰性实例改每项固定上限(64折线/16填充/16点,最多96实例)不依赖可见总数；交互展开预算8ms；单测12/12通过；更新 cadview.exe sha256 7263ea82...","by":"cindy"}
+{"date":"2026-12-24","doc":"record.md","ring":"留痕","what":"录屏定位拖动闪隐根因：视图实际1136个惰性块实例但上限96且按实例世界缓存+淘汰+限时展开导致实例换来换去；改为块定义级本地几何缓存复用+实例变换绘制，实例上限4096稳定排序，配额只看自身屏幕尺寸；单测12/12通过；更新 cadview.exe sha256 1e365c15...","by":"cindy"}
