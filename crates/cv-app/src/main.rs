@@ -210,6 +210,7 @@ struct CadviewApp {
     open_dialog_rx: Option<Receiver<Option<PathBuf>>>,
     export_dialog_rx: Option<Receiver<(&'static str, bool, Option<PathBuf>)>>,
     view_png_dialog_rx: Option<Receiver<Option<PathBuf>>>,
+    view_png_save_rx: Option<Receiver<Result<PathBuf, String>>>,
     instance_rx: Option<Receiver<String>>,
     recent: Vec<String>,
 
@@ -280,6 +281,7 @@ impl CadviewApp {
             open_dialog_rx: None,
             export_dialog_rx: None,
             view_png_dialog_rx: None,
+            view_png_save_rx: None,
             instance_rx,
             recent,
             first_frame_logged: false,
@@ -447,7 +449,7 @@ impl CadviewApp {
 
     /// 导出当前视图 PNG（所见即所得）：保存对话框在后台线程弹出，确定后经 egui 截屏接口抓取渲染结果。
     fn start_view_png_export(&mut self, ctx: &egui::Context) {
-        if self.view_png_dialog_rx.is_some() {
+        if self.view_png_dialog_rx.is_some() || self.view_png_save_rx.is_some() {
             return;
         }
         let default_name = match &self.file {
@@ -495,16 +497,40 @@ impl CadviewApp {
                 if let Some(path) = picked {
                     self.status = format!("正在导出当前视图 {}…", path.display());
                     self.rt.log(&format!("导出当前视图 PNG {}", path.display()));
+                    let (tx, rx) = channel();
+                    self.view_png_save_rx = Some(rx);
+                    let ctx_done = ctx.clone();
                     ctx.request_screenshot(move |image| {
-                        let [w, h] = image.resolution();
-                        let mut raw = Vec::with_capacity(w * h * 4);
-                        for c in image.pixels() {
-                            raw.extend_from_slice(&[c.r(), c.g(), c.b(), c.a()]);
-                        }
-                        if let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, raw) {
-                            let _ = img.save(&path);
-                        }
+                        let res = (|| -> Result<(), String> {
+                            let [w, h] = image.resolution();
+                            let mut raw = Vec::with_capacity(w * h * 4);
+                            for c in image.pixels() {
+                                raw.extend_from_slice(&[c.r(), c.g(), c.b(), c.a()]);
+                            }
+                            let img = image::RgbaImage::from_raw(w as u32, h as u32, raw)
+                                .ok_or_else(|| "截屏像素尺寸无效".to_string())?;
+                            img.save(&path).map_err(|e| format!("保存 PNG 失败：{e}"))
+                        })();
+                        let _ = tx.send(res.map(|_| path));
+                        ctx_done.request_repaint();
                     });
+                }
+            }
+        }
+        if let Some(rx) = &self.view_png_save_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.view_png_save_rx = None;
+                match res {
+                    Ok(path) => {
+                        self.error = None;
+                        self.status = format!("已导出当前视图 {}", path.display());
+                        self.rt.log(&format!("当前视图导出成功 {}", path.display()));
+                    }
+                    Err(e) => {
+                        self.status = String::from("导出失败");
+                        self.rt.log(&format!("当前视图导出失败：{e}"));
+                        self.error = Some(e);
+                    }
                 }
             }
         }
