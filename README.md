@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/img/icon.png" alt="KURISUcad 图标：A 字 + CAD 标识" height="108">
+  <img src="docs/img/icon.png" alt="KURISUcad 图标：粉青渐变圆角方块 + 白色 Constantia 斜体 A 与右下角 CAD（与 KURISUpdf 同系列）" height="108">
 </p>
 
 <h1 align="center">KURISUcad</h1>

@@ -1,15 +1,17 @@
-"""生成 KURISUcad 的应用图标：沿用 KURISUpdf 的 Amadeus 徽记设计语言（渐变圆角方块 + 白色粗体等宽字母）。
+"""生成 KURISUcad 的应用图标：与 KURISUpdf 同一套 Amadeus 徽记语言。
 
-设计取自 dsh-skin-kurisu（lib/index.js 的 .badge 规则）：
-  19×19、圆角 6px、linear-gradient(135deg, #e0919c, #3ed9c5)、白色粗体字母 C（CAD）。
-
-每个尺寸都**单独超采样渲染**（16×），再按预乘 alpha 降采样，
-这样小尺寸（16/24/32）也不会糊、不会出现透明边的黑边。
+底色与 KURISUpdf 保持一致：
+  19×19、圆角 6px、linear-gradient(135deg, #e0919c, #3ed9c5)。
+KURISUcad 的图案是略靠左的 Constantia Bold Italic A（带书写倾斜的学术衬线体，
+贴合 Makise Kurisu 的研究者气质），右下角放 CAD 三个字母（Consolas Bold），
+全部纯白、无阴影无描边效果，和 KURISUpdf 的白色粗体 A 排在一起属于同一系列。
 
 输出：
   assets/icon_16.png … icon_256.png   按尺寸预渲染，界面按实际像素挑一张（清晰）
   assets/icon.png                     256×256（窗口图标，编进 exe）
   assets/icon.ico                     多尺寸（exe 资源 / 快捷方式）
+  assets/_icon_preview.png            尺寸预览图
+  docs/img/icon.png                   README 顶部徽记
 
 用法：python assets/make_app_icon.py
 """
@@ -17,21 +19,25 @@
 import io
 import os
 import struct
-import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
-# 皮肤里的两个品牌色：领带绯红 → Amadeus 青绿
+# 与 KURISUpdf 完全一致的两个品牌色：领带绯红 → Amadeus 青绿
 C_START = (224, 145, 156)  # #e0919c
 C_END = (62, 217, 197)     # #3ed9c5
 
-SS = 16                     # 超采样倍数（小尺寸也要足够精细）
-RADIUS_RATIO = 6 / 19       # 皮肤的 6px / 19px
-GLYPH_RATIO = 0.665         # 字母占方块的比例
+SS = 16                    # 每档超采样倍数
+RADIUS_RATIO = 6 / 19      # 皮肤的 6px / 19px
 SIZES = [16, 24, 32, 48, 64, 96, 128, 256]
 
-FONT_CANDIDATES = [
-    r"C:\Windows\Fonts\consolab.ttf",   # Consolas Bold（皮肤用的等宽字体）
+# 艺术体 A / CAD 字体（按顺序降级，Windows 自带）
+A_FONT_CANDIDATES = [
+    r"C:\Windows\Fonts\constanz.ttf",    # Constantia Bold Italic：学术衬线 + 轻微书写倾斜
+    r"C:\Windows\Fonts\georgiaz.ttf",
+    r"C:\Windows\Fonts\georgiai.ttf",
+]
+CAD_FONT_CANDIDATES = [
+    r"C:\Windows\Fonts\consolab.ttf",   # Consolas Bold（与 KURISUpdf 的字母同字体）
     r"C:\Windows\Fonts\arialbd.ttf",
     r"C:\Windows\Fonts\segoeuib.ttf",
 ]
@@ -39,22 +45,22 @@ FONT_CANDIDATES = [
 _font_cache = {}
 
 
-def load_font(px):
-    if px in _font_cache:
-        return _font_cache[px]
-    font = None
-    for path in FONT_CANDIDATES:
+def find_font_file(candidates):
+    for path in candidates:
         if os.path.exists(path):
-            font = ImageFont.truetype(path, px)
-            break
-    if font is None:
-        font = ImageFont.load_default()
-    _font_cache[px] = font
-    return font
+            return path
+    raise FileNotFoundError("找不到可用字体：" + ", ".join(candidates))
+
+
+def load_font(path, px):
+    key = (path, px)
+    if key not in _font_cache:
+        _font_cache[key] = ImageFont.truetype(path, px)
+    return _font_cache[key]
 
 
 def gradient(size):
-    """135° 线性渐变：左上 #e0919c → 右下 #3ed9c5（逐像素，浮点算完再取整）。"""
+    """135° 线性渐变：左上 #e0919c → 右下 #3ed9c5（与 KURISUpdf 相同）。"""
     img = Image.new("RGB", (size, size))
     px = img.load()
     denom = 2.0 * (size - 1) if size > 1 else 1.0
@@ -72,48 +78,39 @@ def gradient(size):
 def premultiplied_resize(img, size):
     """按预乘 alpha 缩放 RGBA，避免半透明边缘发黑/发灰。"""
     if img.size == (size, size):
-        return img
-    src = img.convert("RGBA")
-    sw, sh = src.size
-    spx = src.load()
-
-    pre = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+        return img.copy()
+    w, h = img.size
+    pre = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    spx = img.load()
     ppx = pre.load()
-    for y in range(sh):
-        for x in range(sw):
-            cr, cg, cb, ca = spx[x, y]
-            f = ca / 255.0
-            ppx[x, y] = (int(cr * f), int(cg * f), int(cb * f), ca)
-
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = spx[x, y]
+            if a:
+                f = a / 255.0
+                ppx[x, y] = (int(r * f), int(g * f), int(b * f), a)
     small = pre.resize((size, size), Image.LANCZOS)
     kpx = small.load()
-
     out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     opx = out.load()
     for y in range(size):
         for x in range(size):
-            cr, cg, cb, ca = kpx[x, y]
-            if ca == 0:
+            r, g, b, a = kpx[x, y]
+            if a == 0:
                 opx[x, y] = (0, 0, 0, 0)
             else:
-                f = 255.0 / ca
+                f = 255.0 / a
                 opx[x, y] = (
-                    min(255, int(round(cr * f))),
-                    min(255, int(round(cg * f))),
-                    min(255, int(round(cb * f))),
-                    ca,
+                    min(255, int(round(r * f))),
+                    min(255, int(round(g * f))),
+                    min(255, int(round(b * f))),
+                    a,
                 )
     return out
 
 
 def bleed_edges(img):
-    """把半透明边缘像素的 RGB 换成邻近不透明像素的颜色（alpha 保持不变）。
-
-    **为什么**：Lanczos 缩放有负瓣，边缘处预乘色会过冲；再除回 alpha 时，
-    alpha 很小而色值被顶到 255，边缘就出现一圈白（在浅色背景上就是"白边"）。
-    图标工具链的标准做法不是改 alpha，而是把颜色"渗"过去——只动 RGB，
-    alpha 一像素不改，形状和抗锯齿完全不变。
-    """
+    """把半透明边缘像素的 RGB 换成邻近不透明像素的颜色（alpha 保持不变）。"""
     w, h = img.size
     src = img.load()
     out = img.copy()
@@ -141,8 +138,7 @@ def bleed_edges(img):
 
 
 def write_ico(path, frames, sizes):
-    """自己拼 ICO：PIL 的 ICO 保存会把 256 那张缩放成所有尺寸，
-    把按尺寸预渲染的清晰度全丢掉（16/24/32 尤其明显）。这里每档塞自己的 PNG。"""
+    """自己拼 ICO：每档塞独立 PNG，保留 16/24/32 的预渲染清晰度。"""
     blobs = []
     for s in sizes:
         buf = io.BytesIO()
@@ -161,85 +157,127 @@ def write_ico(path, frames, sizes):
         f.write(header + entries + b"".join(blobs))
 
 
+def _ink_bbox(font, text, stroke=0):
+    tmp = Image.new("L", (256, 256), 0)
+    d = ImageDraw.Draw(tmp)
+    d.text((0, 0), text, font=font, fill=255, stroke_width=stroke, stroke_fill=255)
+    return tmp.getbbox()
+
+
+def _measure_text(font, text, stroke=0):
+    # 用足够大的画布取真实墨迹框
+    tmp = Image.new("L", (4096, 1024), 0)
+    d = ImageDraw.Draw(tmp)
+    d.text((0, 0), text, font=font, fill=255, stroke_width=stroke, stroke_fill=255)
+    return tmp.getbbox()
+
 
 def render(size):
     big = size * SS
     grad = gradient(big).convert("RGBA")
 
-    # 圆角遮罩（先按 4 倍超采样画，再降采样，圆角才顺滑）
     mask_big = Image.new("L", (big, big), 0)
     ImageDraw.Draw(mask_big).rounded_rectangle(
         [0, 0, big - 1, big - 1], radius=int(round(big * RADIUS_RATIO)), fill=255
     )
-    mask = mask_big.resize((size * 2, size * 2), Image.LANCZOS)
 
     icon_big = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     icon_big.paste(grad, (0, 0), mask_big)
 
-    # 主字母 A：缩小到 45%，上移，干净清晰
     draw = ImageDraw.Draw(icon_big)
-    main_font = load_font(int(round(big * 0.45)))
-    m_box = draw.textbbox((0, 0), "A", font=main_font)
-    m_tw, m_th = m_box[2] - m_box[0], m_box[3] - m_box[1]
-    m_tx = (big - m_tw) / 2.0 - m_box[0]
-    # 上移 4%（避免与 CAD 重叠）
-    m_ty = (big - m_th) / 2.0 - m_box[1] - big * 0.04
-    draw.text((m_tx, m_ty), "A", font=main_font, fill=(255, 255, 255, 255))
 
-    # 右下角 CAD：白色，加一点透明度，放在 A 的右下侧但不在 A 上
-    sub_font = load_font(int(round(big * 0.15)))
-    s_box = draw.textbbox((0, 0), "CAD", font=sub_font)
-    s_tw, s_th = s_box[2] - s_box[0], s_box[3] - s_box[1]
-    pad = big * 0.12
-    # 把 CAD 放在 A 的右下侧之外，避开 A 的边界
-    s_tx = (big * 0.55 + m_tw/2) + pad  # 从 55% 开始算
-    s_ty = (big * 0.55 + m_th/2) - big * 0.08  # 上移 8% 避免重叠
-    draw.text((s_tx, s_ty), "CAD", font=sub_font, fill=(255, 255, 255, 200))
+    # 花体 A：略靠左，按墨迹盒缩放并居中
+    a_font_path = find_font_file(A_FONT_CANDIDATES)
+    a_center = (0.35, 0.40)
+    a_max_h = 0.52
+    a_max_w = 0.46
+    a_stroke = max(1, int(round(big * 0.006)))
+    font_size = int(big * a_max_h * 1.5)
+    while True:
+        a_font = load_font(a_font_path, font_size)
+        bb = _measure_text(a_font, "A", stroke=a_stroke)
+        gw, gh = bb[2] - bb[0], bb[3] - bb[1]
+        if gw <= big * a_max_w and gh <= big * a_max_h:
+            break
+        font_size = int(font_size * 0.96)
+        if font_size < 10:
+            break
+    tx = big * a_center[0] - gw / 2 - bb[0]
+    ty = big * a_center[1] - gh / 2 - bb[1]
+    draw.text(
+        (tx, ty),
+        "A",
+        font=a_font,
+        fill=(255, 255, 255, 255),
+        stroke_width=a_stroke,
+        stroke_fill=(255, 255, 255, 255),
+    )
+
+    # CAD：右下角，与 A 留出呼吸空间；Consolas Bold 自动带等宽字距
+    cad_font_path = find_font_file(CAD_FONT_CANDIDATES)
+    cad_font = load_font(cad_font_path, int(round(big * 0.14)))
+    cad_center = (0.72, 0.73)
+    tracking = big * 0.012
+    chars = "CAD"
+    boxes = []
+    for ch in chars:
+        b = _measure_text(cad_font, ch)
+        boxes.append((b, b[2] - b[0]))
+    total_w = sum(w for _, w in boxes) + tracking * (len(chars) - 1)
+    full_bb = _measure_text(cad_font, chars)
+    baseline_y = big * cad_center[1] - (full_bb[1] + full_bb[3]) / 2
+    x = big * cad_center[0] - total_w / 2
+    for ch, (b, w) in zip(chars, boxes):
+        draw.text((x - b[0], baseline_y), ch, font=cad_font, fill=(255, 255, 255, 255))
+        x += w + tracking
 
     return bleed_edges(premultiplied_resize(icon_big, size))
 
 
-def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    frames = {}
+def make_preview(frames, path):
+    w, h = 1120, 590
+    canvas = Image.new("RGB", (w, h), (238, 232, 224))
+    d = ImageDraw.Draw(canvas)
+    label_font = ImageFont.truetype(r"C:\Windows\Fonts\segoeui.ttf", 18)
+    big = frames[256]
+    canvas.paste(big, (36, 36), big)
+    d.text((36, 306), "256", font=label_font, fill=(90, 70, 55))
+    x = 340
+    for s in [128, 96, 64, 48, 32, 24, 16]:
+        im = frames[s]
+        canvas.paste(im, (x, 36 + (128 - s) // 2), im)
+        d.text((x, 180), str(s), font=label_font, fill=(90, 70, 55))
+        x += max(70, s + 28)
+    d.rectangle([0, 350, w, h], fill=(38, 40, 46))
+    x = 36
+    for s in [128, 96, 64, 48, 32, 24, 16]:
+        im = frames[s]
+        canvas.paste(im, (x, 380 + (128 - s) // 2), im)
+        d.text((x, 540), str(s), font=label_font, fill=(190, 185, 178))
+        x += max(70, s + 28)
+    canvas.save(path)
 
+
+def main():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    assets = os.path.join(root, "assets")
+    os.makedirs(assets, exist_ok=True)
+
+    frames = {}
     for s in SIZES:
         im = render(s)
         frames[s] = im
-        path = os.path.join(here, "icon_%d.png" % s)
-        im.save(path, "PNG")
-    print("按尺寸写出 icon_%s.png（%s）" % ("/icon_".join(["{%d}" % s for s in SIZES]),
-                                          ", ".join(str(s) for s in SIZES)))
+        im.save(os.path.join(assets, f"icon_{s}.png"), "PNG", optimize=True)
 
-    # 256 作为「标准」图标名（窗口图标 / include_bytes!）
-    png_path = os.path.join(here, "icon.png")
-    frames[256].save(png_path, "PNG")
-    print("写出 %s（256×256）" % png_path)
-    docs_img = os.path.join(here, "..", "docs", "img")
-    if os.path.isdir(docs_img):
-        frames[256].save(os.path.join(docs_img, "icon.png"), "PNG")
-        print("同步 docs/img/icon.png")
+    frames[256].save(os.path.join(assets, "icon.png"), "PNG", optimize=True)
+    write_ico(os.path.join(assets, "icon.ico"), frames, SIZES)
+    make_preview(frames, os.path.join(assets, "_icon_preview.png"))
 
-    ico_path = os.path.join(here, "icon.ico")
-    write_ico(ico_path, frames, SIZES)
-    print("写出 %s（每档都是单独渲染的原图，不是 256 缩出来的）" % ico_path)
-
-    # 预览（1:1 + 放大，方便看锯齿）
-    prev = Image.new("RGBA", (420, 300), (243, 233, 222, 255))
-    x = 10
-    for s, scale in [(16, 4), (24, 4), (32, 3), (48, 2), (96, 1)]:
-        im = frames[s].resize((s * scale, s * scale), Image.NEAREST)
-        prev.alpha_composite(im, (x, 10))
-        x += im.width + 12
-    # 1:1 原尺寸
-    x = 10
-    for s in SIZES:
-        prev.alpha_composite(frames[s], (x, 200))
-        x += s + 8
-    prev_path = os.path.join(here, "_icon_preview.png")
-    prev.save(prev_path)
-    print("预览 %s" % prev_path)
+    docs_img = os.path.join(root, "docs", "img")
+    os.makedirs(docs_img, exist_ok=True)
+    frames[256].save(os.path.join(docs_img, "icon.png"), "PNG", optimize=True)
+    print("已生成 KURISUcad 图标：", ", ".join(f"icon_{s}.png" for s in SIZES))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

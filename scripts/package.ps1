@@ -30,6 +30,7 @@ New-Item -ItemType Directory -Force (Join-Path $pkg "LICENSES") | Out-Null
 Copy-Item (Join-Path $root "target\release\cadview.exe") $pkg
 Copy-Item (Join-Path $root "gocad.exe") $pkg
 Copy-Item (Join-Path $root "engine.json") $pkg
+Copy-Item (Join-Path $root "assets\icon.ico") $pkg
 # 打包时把侧车 gocad.exe 的 SHA-256 注入 dist 的 engine.json（运行前校验文件完整性）
 $hash = (Get-FileHash (Join-Path $pkg "gocad.exe") -Algorithm SHA256).Hash.ToLower()
 $ej = Join-Path $pkg "engine.json"
