@@ -75,6 +75,54 @@ pub fn polygon_centroid(pts: &[[f64; 2]]) -> [f64; 2] {
     }
 }
 
+/// 三点夹角（顶点为 vertex，从 vertex→a 到 vertex→c 的较小夹角，单位度）。
+pub fn angle_deg(a: [f64; 2], vertex: [f64; 2], c: [f64; 2]) -> f64 {
+    let v1 = [a[0] - vertex[0], a[1] - vertex[1]];
+    let v2 = [c[0] - vertex[0], c[1] - vertex[1]];
+    let l1 = (v1[0] * v1[0] + v1[1] * v1[1]).sqrt();
+    let l2 = (v2[0] * v2[0] + v2[1] * v2[1]).sqrt();
+    if l1 < 1e-12 || l2 < 1e-12 {
+        return 0.0;
+    }
+    let cos = ((v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)).clamp(-1.0, 1.0);
+    cos.acos().to_degrees()
+}
+
+/// 三点定圆（外接圆）：返回 (圆心, 半径)；共线/退化返回 None。
+pub fn circumcircle(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<([f64; 2], f64)> {
+    let d = 2.0 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+    if !d.is_finite() || d.abs() < 1e-12 {
+        return None;
+    }
+    let aa = a[0] * a[0] + a[1] * a[1];
+    let bb = b[0] * b[0] + b[1] * b[1];
+    let cc = c[0] * c[0] + c[1] * c[1];
+    let ux = (aa * (b[1] - c[1]) + bb * (c[1] - a[1]) + cc * (a[1] - b[1])) / d;
+    let uy = (aa * (c[0] - b[0]) + bb * (a[0] - c[0]) + cc * (b[0] - a[0])) / d;
+    let center = [ux, uy];
+    if !center[0].is_finite() || !center[1].is_finite() {
+        return None;
+    }
+    let r = distance(center, a);
+    if !r.is_finite() || r <= 0.0 {
+        return None;
+    }
+    Some((center, r))
+}
+
+/// 点到线段的最近点及距离平方（拾取/吸附用）。
+pub fn point_to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, [f64; 2]) {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len2 = dx * dx + dy * dy;
+    if len2 <= 1e-24 {
+        return ((p[0] - a[0]).powi(2) + (p[1] - a[1]).powi(2), a);
+    }
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
+    let q = [a[0] + t * dx, a[1] + t * dy];
+    ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2), q)
+}
+
 /// 端点吸附：在候选点集中找距 p 最近、且落在容差内的点。
 pub fn snap(p: [f64; 2], candidates: &[[f64; 2]], tolerance: f64) -> Option<[f64; 2]> {
     candidates
@@ -123,5 +171,22 @@ mod tests {
         let pts = [[0.0, 0.0], [10.0, 0.0]];
         assert_eq!(snap([0.1, 0.05], &pts, 0.5), Some([0.0, 0.0]));
         assert_eq!(snap([5.0, 5.0], &pts, 0.5), None);
+    }
+
+    #[test]
+    fn measures_angle_and_circle() {
+        let deg = angle_deg([1.0, 0.0], [0.0, 0.0], [0.0, 1.0]);
+        assert!((deg - 90.0).abs() < 1e-6);
+        let (c, r) = circumcircle([1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]).unwrap();
+        assert!(c[0].abs() < 1e-9 && c[1].abs() < 1e-9);
+        assert!((r - 1.0).abs() < 1e-9);
+        assert!(circumcircle([0.0, 0.0], [1.0, 1.0], [2.0, 2.0]).is_none());
+    }
+
+    #[test]
+    fn projects_to_segment() {
+        let (d2, q) = point_to_segment([5.0, 3.0], [0.0, 0.0], [10.0, 0.0]);
+        assert!((d2 - 9.0).abs() < 1e-9);
+        assert!((q[0] - 5.0).abs() < 1e-9 && q[1].abs() < 1e-9);
     }
 }

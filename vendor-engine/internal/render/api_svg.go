@@ -39,7 +39,7 @@ import (
 // 10 倍——展开实测在大图纸上 50 万内饱和（全部实体展开完毕），文本
 // 覆盖从 1.1 万条提升到 1.96 万条；SVG 无像素级内存开销，放宽预算
 // 的体积/耗时增长可控（矢量化代价远低于光栅化）。
-const svgExpandBudget = 2000000
+const svgExpandBudget = 8000000
 
 // RenderSVG 将文档模型空间渲染为 SVG 矢量字节流。
 // opts.Width 决定固有像素宽度与线宽基准（viewBox 保持世界坐标，缩放无损）；

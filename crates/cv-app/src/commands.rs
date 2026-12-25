@@ -1,0 +1,838 @@
+//! 常用命令：键盘、工具栏菜单、画布右键菜单共用同一套命令与执行逻辑。
+
+use crate::{icons, CadviewApp};
+use eframe::egui;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Cmd {
+    Open,
+    NewTab,
+    Reload,
+    CloseTab,
+    CloseOtherTabs,
+    CloseAllTabs,
+    NextTab,
+    PrevTab,
+    Quit,
+    Fullscreen,
+    Fit,
+    ZoomIn,
+    ZoomOut,
+    ToggleLayers,
+    ToggleInfo,
+    ToggleTheme,
+    HandTool,
+    MeasureDistance,
+    MeasureArea,
+    MeasurePolyline,
+    MeasureAngle,
+    MeasureRadius,
+    TextNote,
+    ClearAnnotations,
+    HideSelectedLayer,
+    IsolateSelectedLayer,
+    HighlightSelectedLayer,
+    ClearSelection,
+    ToggleGray,
+    ClearLayerOverrides,
+    CancelTool,
+    FocusSearch,
+    NextHit,
+    PrevHit,
+    CopyCursor,
+    ExportViewPng,
+    ExportViewPdf,
+    ExportPng,
+    ExportSvg,
+    ExportPdf,
+    ExportSheetsPdf,
+    About,
+}
+
+/// 渲染菜单时只需读取的快照，避免菜单闭包里再借用整个应用状态。
+#[derive(Clone, Copy)]
+pub(crate) struct MenuState {
+    pub has_scene: bool,
+    pub has_file: bool,
+    pub loading: bool,
+    pub can_export: bool,
+    pub exporting: bool,
+    pub tab_count: usize,
+    pub has_tabs: bool,
+    pub measure_kind: u8,
+    pub hand_tool: bool,
+    pub show_layers: bool,
+    pub show_info: bool,
+    pub fullscreen: bool,
+    pub dark: bool,
+    pub has_hits: bool,
+    pub has_cursor: bool,
+    pub selected_layer: Option<u16>,
+    pub gray_mode: bool,
+    pub has_annotations: bool,
+    pub in_layout: bool,
+}
+
+fn mi(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool, enabled: bool) -> bool {
+    let clicked = icons::menu_item(ui, icon, text, selected, enabled).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+fn section(ui: &mut egui::Ui, label: &str) {
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new(label).small().weak());
+}
+
+pub(crate) fn file_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
+    let mut cmd = None;
+    if mi(ui, "open", "打开图纸…  Ctrl+O", false, true) {
+        cmd = Some(Cmd::Open);
+    }
+    if mi(ui, "page_new", "新建空白标签页  Ctrl+N", false, true) {
+        cmd = Some(Cmd::NewTab);
+    }
+    if mi(
+        ui,
+        "rotate",
+        "重新加载  F5",
+        false,
+        st.has_file && !st.loading,
+    ) {
+        cmd = Some(Cmd::Reload);
+    }
+    ui.separator();
+    if mi(
+        ui,
+        "close",
+        "关闭当前标签页  Ctrl+W",
+        false,
+        st.has_tabs,
+    ) {
+        cmd = Some(Cmd::CloseTab);
+    }
+    if mi(
+        ui,
+        "clear",
+        "关闭其它标签页",
+        false,
+        st.tab_count > 1,
+    ) {
+        cmd = Some(Cmd::CloseOtherTabs);
+    }
+    if mi(ui, "close", "关闭全部标签页", false, st.has_tabs) {
+        cmd = Some(Cmd::CloseAllTabs);
+    }
+    ui.separator();
+    if mi(ui, "close", "退出  Ctrl+Q", false, true) {
+        cmd = Some(Cmd::Quit);
+    }
+    cmd
+}
+
+pub(crate) fn view_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
+    let mut cmd = None;
+    if mi(ui, "fit_page", "适应窗口  F / Home", false, st.has_scene) {
+        cmd = Some(Cmd::Fit);
+    }
+    if mi(ui, "zoom_in", "放大  Ctrl+=", false, st.has_scene) {
+        cmd = Some(Cmd::ZoomIn);
+    }
+    if mi(ui, "zoom_out", "缩小  Ctrl+-", false, st.has_scene) {
+        cmd = Some(Cmd::ZoomOut);
+    }
+    if mi(
+        ui,
+        "fit_page",
+        "切换全屏  F11",
+        st.fullscreen,
+        true,
+    ) {
+        cmd = Some(Cmd::Fullscreen);
+    }
+    ui.separator();
+    if mi(
+        ui,
+        "sidebar",
+        "图层面板",
+        st.show_layers,
+        true,
+    ) {
+        cmd = Some(Cmd::ToggleLayers);
+    }
+    if mi(ui, "list", "图纸信息面板", st.show_info, true) {
+        cmd = Some(Cmd::ToggleInfo);
+    }
+    if mi(
+        ui,
+        if st.dark { "theme_light" } else { "theme_dark" },
+        "切换深浅主题",
+        false,
+        true,
+    ) {
+        cmd = Some(Cmd::ToggleTheme);
+    }
+    ui.separator();
+    section(ui, "图层显示样式");
+    if mi(
+        ui,
+        "eye",
+        "标准式样：灰显其他图层",
+        st.gray_mode,
+        true,
+    ) {
+        cmd = Some(Cmd::ToggleGray);
+    }
+    if mi(ui, "clear", "恢复全部图层原色", false, true) {
+        cmd = Some(Cmd::ClearLayerOverrides);
+    }
+    cmd
+}
+
+pub(crate) fn tools_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
+    let mut cmd = None;
+    if mi(
+        ui,
+        "mode_hand",
+        "手型平移  H",
+        st.hand_tool,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::HandTool);
+    }
+    if mi(
+        ui,
+        "measure_len",
+        "测量两点距离  M",
+        st.measure_kind == 1,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::MeasureDistance);
+    }
+    if mi(
+        ui,
+        "measure_area",
+        "面积/周长测量  A",
+        st.measure_kind == 2,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::MeasureArea);
+    }
+    if mi(
+        ui,
+        "polyline",
+        "连续长度（折线）  L",
+        st.measure_kind == 5,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::MeasurePolyline);
+    }
+    if mi(
+        ui,
+        "angle",
+        "三点角度测量  G",
+        st.measure_kind == 3,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::MeasureAngle);
+    }
+    if mi(
+        ui,
+        "radius",
+        "三点半径/直径测量  R",
+        st.measure_kind == 4,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::MeasureRadius);
+    }
+    if mi(
+        ui,
+        "text",
+        "文字标注  T",
+        st.measure_kind == 6,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::TextNote);
+    }
+    if mi(
+        ui,
+        "clear",
+        "清除全部标注",
+        false,
+        st.has_annotations,
+    ) {
+        cmd = Some(Cmd::ClearAnnotations);
+    }
+    if mi(
+        ui,
+        "close",
+        "取消当前工具  Esc",
+        false,
+        st.hand_tool || st.measure_kind != 0,
+    ) {
+        cmd = Some(Cmd::CancelTool);
+    }
+    ui.separator();
+    if mi(ui, "search", "查找文字  Ctrl+F", false, st.has_scene) {
+        cmd = Some(Cmd::FocusSearch);
+    }
+    if mi(ui, "prev", "上一个命中  Shift+F3", false, st.has_hits) {
+        cmd = Some(Cmd::PrevHit);
+    }
+    if mi(ui, "next", "下一个命中  F3", false, st.has_hits) {
+        cmd = Some(Cmd::NextHit);
+    }
+    ui.separator();
+    if mi(
+        ui,
+        "copy",
+        "复制光标坐标",
+        false,
+        st.has_cursor,
+    ) {
+        cmd = Some(Cmd::CopyCursor);
+    }
+    cmd
+}
+
+pub(crate) fn export_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
+    let mut cmd = None;
+    if mi(
+        ui,
+        "export",
+        "导出当前视图 PNG…",
+        false,
+        st.has_scene && !st.loading,
+    ) {
+        cmd = Some(Cmd::ExportViewPng);
+    }
+    if mi(
+        ui,
+        "printer",
+        "导出当前视图/窗口 PDF（可选比例尺与图幅）…",
+        false,
+        st.has_scene && !st.loading && !st.exporting,
+    ) {
+        cmd = Some(Cmd::ExportViewPdf);
+    }
+    ui.separator();
+    if mi(ui, "photo", "导出 PNG（当前模型/布局）…", false, st.can_export) {
+        cmd = Some(Cmd::ExportPng);
+    }
+    if mi(ui, "file", "导出 SVG（当前模型/布局）…", false, st.can_export) {
+        cmd = Some(Cmd::ExportSvg);
+    }
+    if mi(
+        ui,
+        "pdf",
+        if st.in_layout {
+            "打印 / 导出当前布局 PDF…"
+        } else {
+            "打印 / 导出模型 PDF…"
+        },
+        false,
+        st.can_export,
+    ) {
+        cmd = Some(Cmd::ExportPdf);
+    }
+    if mi(
+        ui,
+        "pages",
+        "导出拆图 PDF（模型空间图框多页）…",
+        false,
+        st.can_export,
+    ) {
+        cmd = Some(Cmd::ExportSheetsPdf);
+    }
+    cmd
+}
+
+pub(crate) fn help_menu_ui(ui: &mut egui::Ui, _st: &MenuState) -> Option<Cmd> {
+    let mut cmd = None;
+    if mi(ui, "help", "快捷键与帮助  F1", false, true) {
+        cmd = Some(Cmd::About);
+    }
+    cmd
+}
+
+/// 画布右键菜单：不依赖画布绘制闭包里的应用状态，命令通过返回值交回。
+pub(crate) fn canvas_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
+    let mut cmd = None;
+    ui.set_min_width(230.0);
+    if st.selected_layer.is_some() {
+        section(ui, "选中对象图层");
+        if mi(ui, "sidebar", "隐藏选中对象图层", false, true) {
+            cmd = Some(Cmd::HideSelectedLayer);
+        }
+        if mi(ui, "eye", "仅显示选中对象图层", false, true) {
+            cmd = Some(Cmd::IsolateSelectedLayer);
+        }
+        if mi(ui, "highlight", "灰显其他并按标亮色显示此层", false, true) {
+            cmd = Some(Cmd::HighlightSelectedLayer);
+        }
+        if mi(ui, "close", "取消选择", false, true) {
+            cmd = Some(Cmd::ClearSelection);
+        }
+        ui.separator();
+    }
+    section(ui, "模式");
+    if mi(
+        ui,
+        "mode_hand",
+        "手型平移  H",
+        st.hand_tool,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::HandTool);
+    }
+    if mi(
+        ui,
+        "measure_len",
+        "两点距离测量  M",
+        st.measure_kind == 1,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::MeasureDistance);
+    }
+    if mi(
+        ui,
+        "measure_area",
+        "面积/周长测量  A",
+        st.measure_kind == 2,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::MeasureArea);
+    }
+    if mi(
+        ui,
+        "polyline",
+        "连续长度（折线）  L",
+        st.measure_kind == 5,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::MeasurePolyline);
+    }
+    if mi(
+        ui,
+        "angle",
+        "三点角度测量  G",
+        st.measure_kind == 3,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::MeasureAngle);
+    }
+    if mi(
+        ui,
+        "radius",
+        "三点半径/直径测量  R",
+        st.measure_kind == 4,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::MeasureRadius);
+    }
+    if mi(
+        ui,
+        "text",
+        "文字标注  T",
+        st.measure_kind == 6,
+        st.has_scene,
+    ) {
+        cmd = Some(Cmd::TextNote);
+    }
+    if mi(
+        ui,
+        "clear",
+        "清除全部标注",
+        false,
+        st.has_annotations,
+    ) {
+        cmd = Some(Cmd::ClearAnnotations);
+    }
+    if mi(
+        ui,
+        "close",
+        "取消当前工具  Esc",
+        false,
+        st.hand_tool || st.measure_kind != 0,
+    ) {
+        cmd = Some(Cmd::CancelTool);
+    }
+    ui.separator();
+    section(ui, "视图");
+    if mi(ui, "fit_page", "适应窗口  F / Home", false, st.has_scene) {
+        cmd = Some(Cmd::Fit);
+    }
+    if mi(ui, "zoom_in", "放大  Ctrl+=", false, st.has_scene) {
+        cmd = Some(Cmd::ZoomIn);
+    }
+    if mi(ui, "zoom_out", "缩小  Ctrl+-", false, st.has_scene) {
+        cmd = Some(Cmd::ZoomOut);
+    }
+    if mi(ui, "fit_page", "切换全屏  F11", st.fullscreen, true) {
+        cmd = Some(Cmd::Fullscreen);
+    }
+    if mi(ui, "sidebar", "图层面板", st.show_layers, true) {
+        cmd = Some(Cmd::ToggleLayers);
+    }
+    if mi(ui, "list", "图纸信息面板", st.show_info, true) {
+        cmd = Some(Cmd::ToggleInfo);
+    }
+    if mi(
+        ui,
+        if st.dark { "theme_light" } else { "theme_dark" },
+        "切换深浅主题",
+        false,
+        true,
+    ) {
+        cmd = Some(Cmd::ToggleTheme);
+    }
+    ui.separator();
+    section(ui, "查找与复制");
+    if mi(ui, "search", "查找文字  Ctrl+F", false, st.has_scene) {
+        cmd = Some(Cmd::FocusSearch);
+    }
+    if mi(ui, "next", "下一个命中  F3", false, st.has_hits) {
+        cmd = Some(Cmd::NextHit);
+    }
+    if mi(ui, "prev", "上一个命中  Shift+F3", false, st.has_hits) {
+        cmd = Some(Cmd::PrevHit);
+    }
+    if mi(ui, "copy", "复制光标坐标", false, st.has_cursor) {
+        cmd = Some(Cmd::CopyCursor);
+    }
+    ui.separator();
+    section(ui, "文件");
+    if mi(ui, "open", "打开图纸…  Ctrl+O", false, true) {
+        cmd = Some(Cmd::Open);
+    }
+    if mi(
+        ui,
+        "rotate",
+        "重新加载  F5",
+        false,
+        st.has_file && !st.loading,
+    ) {
+        cmd = Some(Cmd::Reload);
+    }
+    if mi(
+        ui,
+        "close",
+        "关闭当前标签页  Ctrl+W",
+        false,
+        st.has_tabs,
+    ) {
+        cmd = Some(Cmd::CloseTab);
+    }
+    ui.separator();
+    section(ui, "导出");
+    if mi(
+        ui,
+        "export",
+        "导出当前视图 PNG…",
+        false,
+        st.has_scene && !st.loading,
+    ) {
+        cmd = Some(Cmd::ExportViewPng);
+    }
+    if mi(
+        ui,
+        "printer",
+        "导出当前视图/窗口 PDF…",
+        false,
+        st.has_scene && !st.loading && !st.exporting,
+    ) {
+        cmd = Some(Cmd::ExportViewPdf);
+    }
+    if mi(ui, "photo", "导出 PNG 整图…", false, st.can_export) {
+        cmd = Some(Cmd::ExportPng);
+    }
+    cmd
+}
+
+impl CadviewApp {
+    pub(crate) fn menu_state(&self) -> MenuState {
+        let tab = self.active();
+        let has_scene = tab.map_or(false, |t| t.scene.is_some());
+        let loading = tab.map_or(false, |t| t.loading);
+        MenuState {
+            has_scene,
+            has_file: tab.and_then(|t| t.file.as_ref()).is_some(),
+            loading,
+            can_export: has_scene
+                && !self.exporting
+                && self.export_dialog_rx.is_none()
+                && self.view_pdf_dialog_rx.is_none()
+                && !loading,
+            exporting: self.exporting,
+            tab_count: self.tabs.len(),
+            has_tabs: !self.tabs.is_empty(),
+            measure_kind: tab.map_or(0, |t| t.measure_kind),
+            hand_tool: tab.map_or(false, |t| t.hand_tool),
+            show_layers: self.show_layers,
+            show_info: self.show_info,
+            fullscreen: self.fullscreen,
+            dark: self.dark,
+            has_hits: tab.map_or(false, |t| !t.search_hits.is_empty()),
+            has_cursor: self.cursor_world.is_some(),
+            selected_layer: tab.and_then(|t| t.selected.map(|s| s.layer)),
+            gray_mode: tab.map_or(false, |t| t.gray_mode),
+            has_annotations: tab.map_or(false, |t| !t.annotations.is_empty()),
+            in_layout: tab.map_or(false, |t| t.layout.is_some()),
+        }
+    }
+
+    fn set_measure_tool(&mut self, kind: u8) {
+        if let Some(doc) = self.active_mut() {
+            doc.measure_kind = if doc.measure_kind == kind { 0 } else { kind };
+            doc.measure_pts.clear();
+            doc.note_at = None;
+            doc.note_input.clear();
+            if doc.measure_kind != 0 {
+                doc.hand_tool = false;
+                doc.selected = None;
+                doc.pick_menu = None;
+                doc.box_start = None;
+            }
+        }
+    }
+
+    fn invalidate_view_cache(&mut self, idx: usize) {
+        if let Some(doc) = self.tabs.get_mut(idx) {
+            doc.frame_cache = None;
+            doc.poly_tile_cache.clear();
+            doc.text_tile_cache.clear();
+            doc.tile_scale = 0;
+            doc.tile_layers = 0;
+        }
+    }
+
+    pub(crate) fn run_cmd(&mut self, cmd: Cmd, ctx: &egui::Context) {
+        match cmd {
+            Cmd::Open => self.start_open_dialog(ctx),
+            Cmd::NewTab => {
+                let idx = self.new_tab();
+                self.switch_tab(idx, ctx);
+                self.sync_title(ctx);
+            }
+            Cmd::Reload => self.reload_active(ctx),
+            Cmd::CloseTab => {
+                if !self.tabs.is_empty() {
+                    self.close_tab(self.active_tab, ctx);
+                }
+            }
+            Cmd::CloseOtherTabs => self.close_other_tabs(self.active_tab, ctx),
+            Cmd::CloseAllTabs => self.close_all_tabs(ctx),
+            Cmd::NextTab => self.next_tab(ctx),
+            Cmd::PrevTab => self.prev_tab(ctx),
+            Cmd::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Cmd::Fullscreen => {
+                self.fullscreen = !self.fullscreen;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+            }
+            Cmd::Fit => {
+                if let Some(doc) = self.active_mut() {
+                    doc.pending_fit_bbox = None;
+                    doc.needs_fit = true;
+                }
+            }
+            Cmd::ZoomIn => {
+                if let Some(doc) = self.active_mut() {
+                    doc.view.zoom_at(1.25, [0.0, 0.0]);
+                    doc.last_interaction = std::time::Instant::now();
+                }
+            }
+            Cmd::ZoomOut => {
+                if let Some(doc) = self.active_mut() {
+                    doc.view.zoom_at(0.8, [0.0, 0.0]);
+                    doc.last_interaction = std::time::Instant::now();
+                }
+            }
+            Cmd::ToggleLayers => {
+                self.show_layers = !self.show_layers;
+                self.save_cfg();
+            }
+            Cmd::ToggleInfo => {
+                self.show_info = !self.show_info;
+                self.save_cfg();
+            }
+            Cmd::ToggleTheme => self.toggle_theme(),
+            Cmd::HandTool => {
+                if let Some(doc) = self.active_mut() {
+                    doc.hand_tool = !doc.hand_tool;
+                    doc.box_start = None;
+                    doc.pick_menu = None;
+                    if doc.hand_tool {
+                        doc.measure_kind = 0;
+                        doc.measure_pts.clear();
+                        doc.note_at = None;
+                        doc.note_input.clear();
+                        doc.status = String::from("手型平移：左键拖动平移视图");
+                    }
+                }
+            }
+            Cmd::MeasureDistance => self.set_measure_tool(1),
+            Cmd::MeasureArea => self.set_measure_tool(2),
+            Cmd::MeasurePolyline => self.set_measure_tool(5),
+            Cmd::MeasureAngle => self.set_measure_tool(3),
+            Cmd::MeasureRadius => self.set_measure_tool(4),
+            Cmd::TextNote => self.set_measure_tool(6),
+            Cmd::ClearAnnotations => {
+                if let Some(doc) = self.active_mut() {
+                    doc.annotations.clear();
+                    doc.measure_text.clear();
+                    doc.measure_pts.clear();
+                    doc.status = String::from("已清除全部标注");
+                }
+            }
+            Cmd::HideSelectedLayer => {
+                let idx = self.active_tab;
+                if let Some(sel) = self.tabs.get(idx).and_then(|d| d.selected) {
+                    if let Some(doc) = self.tabs.get_mut(idx) {
+                        if let Some(v) = doc.layers_visible.get_mut(sel.layer as usize) {
+                            *v = false;
+                        }
+                        let name = doc
+                            .scene
+                            .as_ref()
+                            .and_then(|s| s.layers.get(sel.layer as usize))
+                            .map(|l| l.name.clone())
+                            .unwrap_or_default();
+                        doc.status = format!("已隐藏图层「{name}」");
+                        doc.selected = None;
+                        doc.pick_menu = None;
+                    }
+                    self.invalidate_view_cache(idx);
+                }
+            }
+            Cmd::IsolateSelectedLayer => {
+                let idx = self.active_tab;
+                if let Some(sel) = self.tabs.get(idx).and_then(|d| d.selected) {
+                    if let Some(doc) = self.tabs.get_mut(idx) {
+                        for (j, slot) in doc.layers_visible.iter_mut().enumerate() {
+                            *slot = j == sel.layer as usize;
+                        }
+                        if let Some(v) = doc.layers_visible.get_mut(sel.layer as usize) {
+                            *v = true;
+                        }
+                        let name = doc
+                            .scene
+                            .as_ref()
+                            .and_then(|s| s.layers.get(sel.layer as usize))
+                            .map(|l| l.name.clone())
+                            .unwrap_or_default();
+                        doc.status = format!("仅显示图层「{name}」");
+                    }
+                    self.invalidate_view_cache(idx);
+                }
+            }
+            Cmd::HighlightSelectedLayer => {
+                let idx = self.active_tab;
+                if let Some(sel) = self.tabs.get(idx).and_then(|d| d.selected) {
+                    if let Some(doc) = self.tabs.get_mut(idx) {
+                        doc.gray_mode = true;
+                        let n = doc.scene.as_ref().map_or(0, |s| s.layers.len());
+                        doc.layers_color_override = vec![None; n];
+                        let hc = doc.highlight_color;
+                        if let Some(v) = doc.layers_color_override.get_mut(sel.layer as usize) {
+                            *v = Some(hc);
+                        }
+                        if let Some(v) = doc.layers_visible.get_mut(sel.layer as usize) {
+                            *v = true;
+                        }
+                        let name = doc
+                            .scene
+                            .as_ref()
+                            .and_then(|s| s.layers.get(sel.layer as usize))
+                            .map(|l| l.name.clone())
+                            .unwrap_or_default();
+                        doc.status = format!("已灰显其他图层，标亮图层「{name}」");
+                    }
+                    self.invalidate_view_cache(idx);
+                }
+            }
+            Cmd::ClearSelection => {
+                if let Some(doc) = self.active_mut() {
+                    doc.selected = None;
+                    doc.pick_menu = None;
+                }
+            }
+            Cmd::ToggleGray => {
+                let idx = self.active_tab;
+                if let Some(doc) = self.tabs.get_mut(idx) {
+                    doc.gray_mode = !doc.gray_mode;
+                    doc.status = if doc.gray_mode {
+                        String::from("已启用标准式样：灰显其他图层，可用“灰显并标亮”指定标亮层")
+                    } else {
+                        String::from("已恢复图层原色显示")
+                    };
+                }
+                self.invalidate_view_cache(idx);
+            }
+            Cmd::ClearLayerOverrides => {
+                let idx = self.active_tab;
+                if let Some(doc) = self.tabs.get_mut(idx) {
+                    for slot in &mut doc.layers_color_override {
+                        *slot = None;
+                    }
+                    doc.gray_mode = false;
+                    doc.status = String::from("已恢复全部图层原色");
+                }
+                self.invalidate_view_cache(idx);
+            }
+            Cmd::CancelTool => {
+                let mut had_tool = false;
+                if let Some(doc) = self.active_mut() {
+                    had_tool = doc.hand_tool
+                        || doc.measure_kind != 0
+                        || !doc.measure_pts.is_empty()
+                        || doc.note_at.is_some()
+                        || doc.selected.is_some()
+                        || doc.pick_menu.is_some();
+                    doc.hand_tool = false;
+                    doc.measure_kind = 0;
+                    doc.measure_pts.clear();
+                    doc.note_at = None;
+                    doc.note_input.clear();
+                    doc.selected = None;
+                    doc.pick_menu = None;
+                    doc.box_start = None;
+                }
+                // 没有工具在用时，Esc 退出全屏。
+                if !had_tool && self.fullscreen {
+                    self.fullscreen = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                }
+            }
+            Cmd::FocusSearch => self.focus_search = true,
+            Cmd::NextHit => self.jump_search(1),
+            Cmd::PrevHit => self.jump_search(-1),
+            Cmd::CopyCursor => {
+                if let Some(w) = self.cursor_world {
+                    let text = format!("{:.3}, {:.3}", w[0], w[1]);
+                    ctx.copy_text(text.clone());
+                    if let Some(doc) = self.active_mut() {
+                        doc.status = format!("已复制坐标：{text}");
+                    }
+                }
+            }
+            Cmd::ExportViewPng => self.start_view_png_export(ctx),
+            Cmd::ExportViewPdf => self.open_view_pdf_dialog(),
+            Cmd::ExportPng => self.start_export("png", false, ctx),
+            Cmd::ExportSvg => self.start_export("svg", false, ctx),
+            Cmd::ExportPdf => self.start_export("pdf", false, ctx),
+            Cmd::ExportSheetsPdf => self.start_export("pdf", true, ctx),
+            Cmd::About => {
+                self.about_open = !self.about_open;
+                if self.about_open && self.engine_info.is_none() {
+                    self.engine_info = Some(match cv_engine::locate_sidecar() {
+                        Some(exe) => cv_engine::run_version(&exe).map_err(|e| e.to_string()),
+                        None => Err("找不到侧车 gocad.exe".to_string()),
+                    });
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+}

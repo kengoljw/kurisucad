@@ -63,6 +63,9 @@ type Tessellator struct {
 	insPath  []uint64 // 当前 INSERT 展开路径上的块定义句柄（环检测）
 	vertex2d map[uint64]*entity.EntVertex2d
 	vertex3d map[uint64]*entity.EntVertex3d
+	// 当前展开上下文：块内 0 层实体继承 INSERT 图层；ByBlock 颜色继承。
+	ctxLayer uint64
+	ctxColor entity.EntColor
 }
 
 func NewTessellator(doc *Document) *Tessellator {
@@ -153,18 +156,77 @@ func (ts *Tessellator) ExpandAll() []Primitive {
 	ts.BuildVertexIndex()
 	// 展开结果数下界为直属实体数（INSERT 递归展开再按需增长），
 	// 按下界预分配免前几次翻倍扩容
-	out := make([]Primitive, 0, len(ts.Doc.ModelSpace)+len(ts.Doc.PspaceSpace))
+	out := make([]Primitive, 0, len(ts.Doc.ModelSpace)+len(ts.Doc.PspaceSpace)+len(ts.Doc.ExtraPrimitives))
 	for _, ent := range ts.Doc.ModelSpace {
 		out = ts.AppendEntity(out, ent, IdentityXform(), 0)
 	}
 	for _, ent := range ts.Doc.PspaceSpace {
 		out = ts.AppendEntity(out, ent, IdentityXform(), 0)
 	}
+	out = append(out, ts.Doc.ExtraPrimitives...)
 	return out
 }
 
-// appendEntity 展开单个图元（INSERT 递归），应用当前变换。
+// hasExplicitColor 实体是否带显式颜色（真彩或非 ByLayer/ByBlock 的 ACI）。
+func hasExplicitColor(c entity.EntColor) bool {
+	if c.HasTrue {
+		return true
+	}
+	return c.HasIndex && c.Index != 0 && c.Index != 256
+}
+
+// layerHidden 图层是否关闭/冻结（渲染与导出不显示这些图层上的实体）。
+func (ts *Tessellator) layerHidden(h uint64) bool {
+	if ts.Doc == nil {
+		return false
+	}
+	if lc, ok := ts.Doc.LayerColors[h]; ok {
+		return lc.Frozen || lc.Off
+	}
+	return false
+}
+
+// AppendEntity 展开单个图元（INSERT 递归），应用当前变换。
 func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int) []Primitive {
+	return ts.appendEntityCtx(out, ent, t, depth, false, 0, entity.EntColor{})
+}
+
+// AppendInsert 以顶层上下文展开一个 INSERT（含图层/颜色继承与 XCLIP 裁剪）。
+func (ts *Tessellator) AppendInsert(out []Primitive, ins *entity.EntInsert, t Xform, depth int) []Primitive {
+	return ts.appendEntityCtx(out, ins, t, depth, false, 0, entity.EntColor{})
+}
+
+// appendEntityCtx 按块上下文展开：块内 0 层实体继承 INSERT 图层，ByBlock
+// 颜色继承 INSERT 颜色；INSERT 所在图层关闭/冻结时整棵子树跳过。
+func (ts *Tessellator) appendEntityCtx(out []Primitive, ent any, t Xform, depth int, inBlock bool, parentLayer uint64, parentColor entity.EntColor) []Primitive {
+	if depth > ts.maxDepth || ts.Budget <= 0 {
+		return out
+	}
+	if base, ok := ent.(entity.EntityCommon); ok {
+		c := base.Common()
+		effLayer := c.Layer
+		if inBlock && effLayer == 0 {
+			effLayer = parentLayer
+		}
+		if ts.layerHidden(effLayer) {
+			return out
+		}
+		effColor := c.Color
+		if inBlock && c.Layer == 0 && !hasExplicitColor(effColor) && hasExplicitColor(parentColor) {
+			effColor = parentColor
+		}
+		prevLayer, prevColor := ts.ctxLayer, ts.ctxColor
+		ts.ctxLayer, ts.ctxColor = effLayer, effColor
+		out = ts.appendEntityBody(out, ent, t, depth)
+		ts.ctxLayer, ts.ctxColor = prevLayer, prevColor
+		return out
+	}
+	return ts.appendEntityBody(out, ent, t, depth)
+}
+
+// appendEntityBody 展开单个图元的非递归主体；使用 ts.ctxLayer/ctxColor
+// 作为输出图元的有效图层与颜色。
+func (ts *Tessellator) appendEntityBody(out []Primitive, ent any, t Xform, depth int) []Primitive {
 	if depth > ts.maxDepth || ts.Budget <= 0 {
 		return out
 	}
@@ -172,11 +234,11 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 	switch e := ent.(type) {
 	case *entity.EntLine:
 		a, b := t.Apply(entity.Point2{X: e.Start.X, Y: e.Start.Y}), t.Apply(entity.Point2{X: e.End.X, Y: e.End.Y})
-		out = append(out, Primitive{Kind: 0, Strokes: []Stroke{{a.X, a.Y, b.X, b.Y}}, Color: e.Color, Layer: e.Layer, Kind0: "LINE"})
+		out = append(out, Primitive{Kind: 0, Strokes: []Stroke{{a.X, a.Y, b.X, b.Y}}, Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "LINE"})
 	case *entity.EntCircle:
-		out = append(out, Primitive{Kind: 0, Strokes: TessCircle(e.Center.X, e.Center.Y, e.Radius, t), Color: e.Color, Layer: e.Layer, Kind0: "CIRCLE"})
+		out = append(out, Primitive{Kind: 0, Strokes: TessCircle(e.Center.X, e.Center.Y, e.Radius, t), Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "CIRCLE"})
 	case *entity.EntArc:
-		out = append(out, Primitive{Kind: 0, Strokes: TessArc(e.Center.X, e.Center.Y, e.Radius, e.AngleStart, e.AngleEnd, t), Color: e.Color, Layer: e.Layer, Kind0: "ARC"})
+		out = append(out, Primitive{Kind: 0, Strokes: TessArc(e.Center.X, e.Center.Y, e.Radius, e.AngleStart, e.AngleEnd, t), Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "ARC"})
 	case *entity.EntPoint:
 		p := t.Apply(entity.Point2{X: e.Location.X, Y: e.Location.Y})
 		r := 0.02 * t.lengthScale()
@@ -185,11 +247,11 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 		}
 		out = append(out, Primitive{Kind: 0, Strokes: []Stroke{
 			{p.X - r, p.Y, p.X + r, p.Y}, {p.X, p.Y - r, p.X, p.Y + r},
-		}, Color: e.Color, Layer: e.Layer, Kind0: "POINT"})
+		}, Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "POINT"})
 	case *entity.EntEllipse:
-		out = append(out, Primitive{Kind: 0, Strokes: TessEllipse(e, t), Color: e.Color, Layer: e.Layer, Kind0: "ELLIPSE"})
+		out = append(out, Primitive{Kind: 0, Strokes: TessEllipse(e, t), Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "ELLIPSE"})
 	case *entity.EntLwPolyline:
-		out = append(out, Primitive{Kind: 0, Strokes: TessLwPolyline(e, t), Color: e.Color, Layer: e.Layer, Kind0: "LWPOLYLINE"})
+		out = append(out, Primitive{Kind: 0, Strokes: TessLwPolyline(e, t), Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "LWPOLYLINE"})
 	case *entity.EntText:
 		// 非默认对齐（h/vAlign 任一非零）时锚点取 alignment_pt（DXF 语义）
 		x, y := e.Insertion.X, e.Insertion.Y
@@ -221,11 +283,11 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 			WidthFactor: textWidthFactor(e.WidthFactor),
 		}))
 	case *entity.EntSpline:
-		out = append(out, Primitive{Kind: 0, Strokes: TessSpline(e, t), Color: e.Color, Layer: e.Layer, Kind0: "SPLINE"})
+		out = append(out, Primitive{Kind: 0, Strokes: TessSpline(e, t), Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "SPLINE"})
 	case *entity.EntHelix:
-		out = append(out, Primitive{Kind: 0, Strokes: tessHelix(e, t), Color: e.Color, Layer: e.Layer, Kind0: "HELIX"})
+		out = append(out, Primitive{Kind: 0, Strokes: tessHelix(e, t), Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "HELIX"})
 	case *entity.EntUnderlay:
-		out = append(out, Primitive{Kind: 0, Strokes: tessUnderlay(e, t), Color: e.Color, Layer: e.Layer, Kind0: "UNDERLAY"})
+		out = append(out, Primitive{Kind: 0, Strokes: tessUnderlay(e, t), Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "UNDERLAY"})
 	case *entity.EntHatch:
 		// SolidFill=true 为实心填充语义（PDF 输出接合成环真填充），图案型
 		//（SolidFill=false，剖面线由查看器/线簇表达）保持描边口径——Kind0
@@ -243,7 +305,7 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 			for i := 0; i+1 < len(pts); i++ {
 				strokes = append(strokes, Stroke{pts[i].X, pts[i].Y, pts[i+1].X, pts[i+1].Y})
 			}
-			out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: e.Color, Layer: e.Layer, Kind0: kind0})
+			out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: kind0})
 		}
 	case *entity.EntDimension:
 		// 标注的真实图形保存在匿名块（*Dxx，AnonymousBlock 引用）中：
@@ -255,7 +317,7 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 		if e.AnonymousBlock != 0 {
 			if inner := ts.Doc.Blocks[e.AnonymousBlock]; len(inner) > 0 {
 				for _, ent := range inner {
-					out = ts.AppendEntity(out, ent, t, depth+1)
+					out = ts.appendEntityCtx(out, ent, t, depth+1, true, ts.ctxLayer, ts.ctxColor)
 				}
 				return out
 			}
@@ -274,7 +336,7 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 			if len(pts) > 0 {
 				strokes = append(strokes, Stroke{pts[len(pts)-1].X, pts[len(pts)-1].Y, mid.X, mid.Y})
 			}
-			out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: e.Color, Layer: e.Layer, Kind0: "DIMENSION"})
+			out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "DIMENSION"})
 		}
 	case *entity.EntRay:
 		a := t.Apply(entity.Point2{X: e.Start.X, Y: e.Start.Y})
@@ -289,7 +351,7 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 		if e.Xline {
 			kind0 = "XLINE"
 		}
-		out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: e.Color, Layer: e.Layer, Kind0: kind0})
+		out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: kind0})
 	case *entity.EntSolid:
 		pts := []entity.Point2{t.Apply(e.P1), t.Apply(e.P2), t.Apply(e.P3), t.Apply(e.P4)}
 		var strokes []Stroke
@@ -301,7 +363,7 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 		if e.Trace {
 			kind0 = "TRACE"
 		}
-		out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: e.Color, Layer: e.Layer, Kind0: kind0})
+		out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: kind0})
 	case *entity.EntFace3d:
 		pts := []entity.Point2{t.Apply(entity.Point2{X: e.P1.X, Y: e.P1.Y}), t.Apply(entity.Point2{X: e.P2.X, Y: e.P2.Y}),
 			t.Apply(entity.Point2{X: e.P3.X, Y: e.P3.Y}), t.Apply(entity.Point2{X: e.P4.X, Y: e.P4.Y})}
@@ -310,7 +372,7 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 			strokes = append(strokes, Stroke{pts[i].X, pts[i].Y, pts[i+1].X, pts[i+1].Y})
 		}
 		strokes = append(strokes, Stroke{pts[3].X, pts[3].Y, pts[0].X, pts[0].Y})
-		out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: e.Color, Layer: e.Layer, Kind0: "3DFACE"})
+		out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "3DFACE"})
 	case *entity.EntLeader:
 		if len(e.Points) >= 2 {
 			var strokes []Stroke
@@ -320,7 +382,7 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 				strokes = append(strokes, Stroke{prev.X, prev.Y, cur.X, cur.Y})
 				prev = cur
 			}
-			out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: e.Color, Layer: e.Layer, Kind0: "LEADER"})
+			out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "LEADER"})
 		}
 	case *entity.EntMLine:
 		if len(e.Vertices) >= 2 {
@@ -331,7 +393,7 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 				strokes = append(strokes, Stroke{prev.X, prev.Y, cur.X, cur.Y})
 				prev = cur
 			}
-			out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: e.Color, Layer: e.Layer, Kind0: "MLINE"})
+			out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "MLINE"})
 		}
 	case *entity.EntPolyline2d:
 		var strokes []Stroke
@@ -344,7 +406,7 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 		for i := 0; i+1 < len(pts); i++ {
 			strokes = append(strokes, Stroke{pts[i].X, pts[i].Y, pts[i+1].X, pts[i+1].Y})
 		}
-		out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: e.Color, Layer: e.Layer, Kind0: "POLYLINE_2D"})
+		out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "POLYLINE_2D"})
 	case *entity.EntPolyline3d:
 		var strokes []Stroke
 		var pts []entity.Point2
@@ -356,7 +418,7 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 		for i := 0; i+1 < len(pts); i++ {
 			strokes = append(strokes, Stroke{pts[i].X, pts[i].Y, pts[i+1].X, pts[i+1].Y})
 		}
-		out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: e.Color, Layer: e.Layer, Kind0: "POLYLINE_3D"})
+		out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "POLYLINE_3D"})
 	case *entity.EntInsert:
 		// 环检测：展开路径上已出现同一块定义即自引用/互引用环，短路该
 		// 分支（环分支不消耗预算，预算只对无环的巨量展开兜底）
@@ -367,14 +429,19 @@ func (ts *Tessellator) AppendEntity(out []Primitive, ent any, t Xform, depth int
 		}
 		ts.insPath = append(ts.insPath, e.BlockHeader)
 		child := t.Compose(InsertXform(e))
+		clipStart := len(out)
 		for _, inner := range ts.Doc.Blocks[e.BlockHeader] {
-			out = ts.AppendEntity(out, inner, child, depth+1)
+			out = ts.appendEntityCtx(out, inner, child, depth+1, true, ts.ctxLayer, ts.ctxColor)
 		}
 		// 关联属性（文字位置在插入变换下的对应位置）
 		for _, ah := range e.Attribs {
 			if a, ok := ts.Doc.Attribs[ah]; ok {
-				out = ts.AppendEntity(out, a, child, depth+1)
+				out = ts.appendEntityCtx(out, a, child, depth+1, true, ts.ctxLayer, ts.ctxColor)
 			}
+		}
+		if sf := ts.Doc.BlockClips[e.Handle]; sf != nil && len(out) > clipStart {
+			clipped := ClipPrimitives(out[clipStart:], sf)
+			out = append(out[:clipStart], clipped...)
 		}
 		ts.insPath = ts.insPath[:len(ts.insPath)-1]
 	}
@@ -407,7 +474,7 @@ func (ts *Tessellator) TextLabel(x, y, h, rot float64, nChars int, t Xform, e en
 	return Primitive{
 		Kind:  1,
 		Lb:    Label{X: p1.X, Y: p1.Y, W: p2.X - p1.X, H: scaledH, Rot: math.Atan2(p2.Y-p1.Y, p2.X-p1.X), Text: text, Anchor: anchor},
-		Color: e.Common().Color, Layer: e.Common().Layer, Kind0: kind,
+		Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: kind,
 	}
 }
 

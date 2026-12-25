@@ -172,6 +172,21 @@ CADVIEW_GOCAD='D:\liang.jiwei\Documents\kurisuCAD\gocad.exe' \
   - 每实例绘制配额只由该实例自身屏幕包围盒尺寸决定（折线 `clamp(score/20, 2..64)`，填充/点 `clamp(score/80, 1..16)`），平移时不变，不依赖其它实例数量。
 - 验证：`cargo test -p cv-app --release` 12/12 通过；新 `cadview.exe` 已替换到 `D:\liang.jiwei\Documents\kurisuCAD\cadview.exe`（sha256 `1e365c15...`）。
 
+## 2026-12-25 复验
+
+- 引擎修复后重新 `cv-cli verify` 4 个样本：`status=ok`，`skipped=0`，
+  `serialized + skipped = entities`，记录见 `verify-20261225.json`。
+- `skipped_other` 已定位：`WIPEOUT`（R# 78、K1K3# 20、K1 33）按遮罩边界输出闭合折线；
+  `MULTILEADER`（R# 4、K1K3# 3）输出引线折线与文字；`BLOCK/ENDBLK` 为块结构标记，
+  已从实体总数中排除，不再计入 skipped。
+- 界面交互抽检（v0.3.2 工作区构建，K1 / K1K3#）：单窗口加载正常，状态栏显示
+  `已加载 19528 个实体` 与 `已画 / 跳过 19528 / 0`；第二实例转交文件后在已有窗口新建标签页，
+  点击标签可切换回 K1 且标题同步；图层/信息/菜单在可访问性树中可操作。
+- 布局抽检（`vendor-engine/testdata/lw_PolyLine2D.dwg`）：模型空间为空但 6 个布局有内容，
+  自动进入 `Layout1`，底部「模型 / 布局」标签列出 Layout1/A4/A3/A2/A1/A0。
+- 说明：测试中发现测试目录 `engine.json` 的 sha256 未随 `gocad.exe` 更新会导致
+  「引擎文件校验失败」；已同步更新该目录的 `engine.json`，打包脚本会自动重算。
+
 ## 回滚
 
 本记录是新增测试留档，不影响程序数据；回滚命令如下（已在临时副本上实跑验证）：

@@ -16,16 +16,29 @@ import (
 // 消费方使用；渲染不需要，故历史路径未保存——R13-R2007 在扫描定位时
 // 顺手捕获，R2010+ 从对象字符串流补读，JSON/DXF 来源直接来自解析输入）。
 type LayerColor struct {
-	Index      uint16
-	TrueColor  uint32
-	HasTrue    bool
-	Name       string
-	Linetype   string // 图层线型名（DXF 组码 6；空=CONTINUOUS/未知）
-	Lineweight int16  // 图层线宽（1/100 mm；0/-3=默认）
+	Index       uint16
+	TrueColor   uint32
+	HasTrue     bool
+	Name        string
+	Linetype    string // 图层线型名（DXF 组码 6；空=CONTINUOUS/未知）
+	Lineweight  int16  // 图层线宽（1/100 mm；0/-3=默认）
 	LtypeHandle uint64 // 图层线型句柄（DWG handle 流；供映射 LTYPE 表名）
-	Frozen     bool    // DXF 组码 70 bit1（冻结层）
-	Locked     bool    // DXF 组码 70 bit4（锁定层）
-	NoPlot     bool    // 是否禁止打印（DXF 组码 290=0）
+	Frozen      bool   // 冻结层（DWG flag0 bit0 / DXF 组码 70 bit1）
+	Off         bool   // 图层关闭（DWG flag0 bit1 / DXF 组码 62 负值）
+	FrozenNew   bool   // 新视口默认冻结（DWG flag0 bit2 / DXF 组码 70 bit2）
+	Locked      bool   // 锁定层（DWG flag0 bit3 / DXF 组码 70 bit4）
+	NoPlot      bool   // 是否禁止打印（DWG flag0 bit4=0 / DXF 组码 290=0）
+}
+
+// applyLayerFlag0 解析 R2000+ LAYER 的 flag0 位包（LibreDWG dwg.spec）：
+// bit0=frozen, bit1=off, bit2=frozen_in_new, bit3=locked, bit4=plotflag,
+// bit5..9=lineweight 枚举（本包保留既有 Lineweight 来源，不从 flag0 覆盖）。
+func applyLayerFlag0(lc *LayerColor, fl uint16) {
+	lc.Frozen = fl&1 != 0
+	lc.Off = fl&2 != 0
+	lc.FrozenNew = fl&4 != 0
+	lc.Locked = fl&8 != 0
+	lc.NoPlot = fl&16 == 0
 }
 
 // layerCMCLayouts CMC 变体位模式表：每项 3 个位标志编码一种字段排列——
@@ -175,9 +188,17 @@ func scanLayerRecordClassic(rec *objrec.ObjectRecord, objHandle uint64, ver cont
 		if e != nil {
 			continue
 		}
+		// 在颜色扫描前按 dwg.spec 读 LAYER flag0（frozen/off/locked/plot）；
+		// 颜色 CMC 仍走变体扫描以兼容各版本字段排列差异。
+		markF, bitF := r.Cursor()
+		fl, flagOK := readLayerFlag0Classic(r, ver)
+		r.Restore(markF, bitF)
 		cand, e := scanLayerColorVariants(r, objHandle)
 		if e != nil {
 			continue
+		}
+		if flagOK {
+			applyLayerFlag0(&cand, fl)
 		}
 		lc = cand
 		lastName = nm
@@ -191,10 +212,49 @@ func scanLayerRecordClassic(rec *objrec.ObjectRecord, objHandle uint64, ver cont
 			lc.Name = nm
 		}
 	}
-	if lc.Index != 0 || lc.HasTrue {
+	if lc.Index != 0 || lc.HasTrue || lc.Frozen || lc.Off || lc.NoPlot {
 		return lc, nil
 	}
 	return lc, fmt.Errorf("cad: LAYER 颜色解析失败（handle %d, %v）", objHandle, ver)
+}
+
+// readLayerFlag0Classic 在 LAYER 名称之后、CMC 颜色之前按版本读取 flag0：
+// R13/R14 为 frozen/off/frozen_in_new/locked 四个独立位；R2000/R2004 在
+// COMMON_TABLE_FLAGS（B+BS+B）之后读取 BS flag0；R2007 只有 BS
+// is_xref_resolved 后读取 BS flag0。
+func readLayerFlag0Classic(r *bitstream.BitStream, ver container.DwgVersion) (uint16, bool) {
+	switch ver {
+	case container.VerR13, container.VerR14:
+		var fl uint16
+		for i := 0; i < 4; i++ {
+			b, e := r.ReadB()
+			if e != nil {
+				return 0, false
+			}
+			if b != 0 {
+				fl |= 1 << uint(i)
+			}
+		}
+		return fl | 16, true // 旧版本无 plotflag，视为可打印
+	case container.VerR2000, container.VerR2004:
+		if _, e := r.ReadB(); e != nil {
+			return 0, false
+		}
+		if _, e := r.ReadBS(); e != nil {
+			return 0, false
+		}
+		if _, e := r.ReadB(); e != nil {
+			return 0, false
+		}
+	case container.VerR2007:
+		if _, e := r.ReadBS(); e != nil {
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	fl, e := r.ReadBS()
+	return fl, e == nil
 }
 
 // parseLayerSpecR2010Plus R2010~R2018 的 LAYER dat 流确定式解析。
@@ -225,22 +285,25 @@ func parseLayerSpecR2010Plus(rec *objrec.ObjectRecord, objHandle uint64, ver con
 		return lc, err
 	}
 	// 公共字段序列：reactors / xdic missing / [R2013+ ds 位] / xref resolved / flag0
-	fields := []func(*bitstream.BitStream) error{
-		func(r *bitstream.BitStream) error { _, e := r.ReadBL(); return e },
-		func(r *bitstream.BitStream) error { _, e := r.ReadB(); return e },
+	if _, err := r.ReadBL(); err != nil {
+		return lc, err
+	}
+	if _, err := r.ReadB(); err != nil {
+		return lc, err
 	}
 	if ver == container.VerR2013 || ver == container.VerR2018 {
-		fields = append(fields, func(r *bitstream.BitStream) error { _, e := r.ReadB(); return e })
-	}
-	fields = append(fields,
-		func(r *bitstream.BitStream) error { _, e := r.ReadBS(); return e },
-		func(r *bitstream.BitStream) error { _, e := r.ReadBS(); return e },
-	)
-	for _, step := range fields {
-		if err := step(r); err != nil {
+		if _, err := r.ReadB(); err != nil {
 			return lc, err
 		}
 	}
+	if _, err := r.ReadBS(); err != nil { // is_xref_resolved
+		return lc, err
+	}
+	flag0, err := r.ReadBS()
+	if err != nil {
+		return lc, err
+	}
+	applyLayerFlag0(&lc, flag0)
 	idx, err := r.ReadBS() // CMC 颜色索引
 	if err != nil {
 		return lc, err
@@ -336,9 +399,10 @@ func readR2010PlusLayerName(rec *objrec.ObjectRecord) string {
 // LAYER 记录实测成立）。CMC 为 R2004 前形态（仅 BS 索引，off 时负值；
 // 真彩/rgb 段是 R2004+ 才引入）。
 func decodeLayerRecordPreR2004(rec *objrec.ObjectRecord, objHandle uint64, ver container.DwgVersion) (LayerColor, error) {
+	var lc LayerColor
 	h, err := objrec.ParseObjHeader(rec)
 	if err != nil {
-		return LayerColor{}, err
+		return lc, err
 	}
 	r := rec.BodyBitStream()
 	r.SetBitPos(h.DataStartBit)
@@ -346,75 +410,83 @@ func decodeLayerRecordPreR2004(rec *objrec.ObjectRecord, objHandle uint64, ver c
 	if ver == container.VerR2000 {
 		bs, err := r.ReadRL()
 		if err != nil {
-			return LayerColor{}, err
+			return lc, err
 		}
 		bitsize = uint64(bs)
 	}
 	hd, err := r.ReadH()
 	if err != nil {
-		return LayerColor{}, err
+		return lc, err
 	}
 	if hd.Value != objHandle {
-		return LayerColor{}, fmt.Errorf("cad: LAYER 记录句柄不匹配（got %d want %d）", hd.Value, objHandle)
+		return lc, fmt.Errorf("cad: LAYER 记录句柄不匹配（got %d want %d）", hd.Value, objHandle)
 	}
 	if err := skipLayerEED(r); err != nil {
-		return LayerColor{}, err
+		return lc, err
 	}
 	if ver == container.VerR13 || ver == container.VerR14 {
 		bs, err := r.ReadRL()
 		if err != nil {
-			return LayerColor{}, err
+			return lc, err
 		}
 		bitsize = uint64(bs)
 	}
 	if _, err := r.ReadBL(); err != nil { // num_reactors
-		return LayerColor{}, err
+		return lc, err
 	}
 	nm, err := r.ReadTV(256)
 	if err != nil {
-		return LayerColor{}, err
+		return lc, err
 	}
 	// xref 标志组：R2004 前在 dat 流（is_xref_ref 恒 1 的占位位 + resolved + dep）
-	for _, step := range []func(*bitstream.BitStream) error{
-		func(r *bitstream.BitStream) error { _, e := r.ReadB(); return e },  // is_xref_ref
-		func(r *bitstream.BitStream) error { _, e := r.ReadBS(); return e }, // is_xref_resolved
-		func(r *bitstream.BitStream) error { _, e := r.ReadB(); return e },  // is_xref_dep
-	} {
-		if err := step(r); err != nil {
-			return LayerColor{}, err
-		}
+	if _, err := r.ReadB(); err != nil {
+		return lc, err
+	}
+	if _, err := r.ReadBS(); err != nil {
+		return lc, err
+	}
+	if _, err := r.ReadB(); err != nil {
+		return lc, err
 	}
 	if ver == container.VerR13 || ver == container.VerR14 {
-		// R13/R14：frozen/off/frozen_in_new/locked 各 1 位；off 表现为
-		// 颜色索引取负（dwg.spec VERSIONS(R_13b1,R_14) DECODER）
+		// R13/R14：frozen/off/frozen_in_new/locked 各 1 位
+		var fl uint16
 		for i := 0; i < 4; i++ {
-			if _, err := r.ReadB(); err != nil {
-				return LayerColor{}, err
+			b, err := r.ReadB()
+			if err != nil {
+				return lc, err
+			}
+			if b != 0 {
+				fl |= 1 << uint(i)
 			}
 		}
+		applyLayerFlag0(&lc, fl|16)
 	} else {
-		// R2000：flag0 位包（frozen/off/frozen_in_new/locked/plotflag/linewt），
-		// 渲染只需颜色，位包值不展开
-		if _, err := r.ReadBS(); err != nil {
-			return LayerColor{}, err
+		// R2000：flag0 位包（frozen/off/frozen_in_new/locked/plotflag/linewt）
+		fl, err := r.ReadBS()
+		if err != nil {
+			return lc, err
 		}
+		applyLayerFlag0(&lc, fl)
 	}
 	idx, err := r.ReadBS() // CMC：BS 颜色索引（off 时负）
 	if err != nil {
-		return LayerColor{}, err
+		return lc, err
 	}
 	// bitsize 闭环：LibreDWG 的 bitsize 以 body 起点（BS 类型码前）为基准，
 	// 与 dat 流结束局部位直接相等即零歧义
 	if bitsize == 0 || r.TellBits() != bitsize {
-		return LayerColor{}, fmt.Errorf("cad: LAYER bitsize 校验失败（end %d != %d, handle %d）",
+		return lc, fmt.Errorf("cad: LAYER bitsize 校验失败（end %d != %d, handle %d）",
 			r.TellBits(), bitsize, objHandle)
 	}
 	if idx&(1<<15) != 0 {
 		// off 图层的索引以 16 位补码负值存储（dwg.spec：off = index < 0）；
-		// 本包不建模图层开关，取绝对值保持与 on 图层一致的颜色语义
 		idx = ^idx + 1
+		lc.Off = true
 	}
-	return LayerColor{Index: idx, Name: nm}, nil
+	lc.Index = idx
+	lc.Name = nm
+	return lc, nil
 }
 
 // readLayerNameStringStream R2007 表记录名称的字符串流补读：
@@ -467,6 +539,7 @@ func skipLayerEED(r *bitstream.BitStream) error {
 // scanLayerColorVariants 在 CMC 区域按 layerCMCLayouts 全部 8 种变体各自
 // 试解，按 layerColorPlausibility 合理性评分择优（越低越可信，平局取先）；
 // 全部失败时按最简变体兜底解析以保持推进。
+
 func scanLayerColorVariants(r *bitstream.BitStream, objHandle uint64) (LayerColor, error) {
 	mark, markBit := r.Cursor()
 	var best LayerColor
@@ -524,7 +597,7 @@ func decodeLayerCMC(r *bitstream.BitStream, layout uint8) (uint16, uint32, bool,
 	if err := expectB(); err != nil { // flag 64
 		return 0, 0, false, 0, err
 	}
-	if err := skipBits(2 * int(layout>>1&1)); err != nil {
+	if err := skipBits(2 * int((layout>>1)&1)); err != nil {
 		return 0, 0, false, 0, err
 	}
 	if err := expectBS(); err != nil { // xref index + 1
@@ -535,7 +608,7 @@ func decodeLayerCMC(r *bitstream.BitStream, layout uint8) (uint16, uint32, bool,
 			return 0, 0, false, 0, err
 		}
 	}
-	if err := skipBits(2 * int(layout>>2&1)); err != nil {
+	if err := skipBits(2 * int((layout>>2)&1)); err != nil {
 		return 0, 0, false, 0, err
 	}
 	if err := expectBS(); err != nil { // values

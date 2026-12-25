@@ -26,6 +26,9 @@ pub struct Layer {
     /// 线宽（百毫米），-3 表示默认。
     pub lineweight: f32,
     pub frozen: bool,
+    /// 图层关闭（DXF 负色号 / DWG flag0 bit1）
+    #[serde(default)]
+    pub off: bool,
     pub locked: bool,
     pub plot: bool,
     pub handle: String,
@@ -39,6 +42,7 @@ impl Default for Layer {
             linetype: "CONTINUOUS".into(),
             lineweight: -3.0,
             frozen: false,
+            off: false,
             locked: false,
             plot: true,
             handle: "0".into(),
@@ -58,6 +62,16 @@ pub struct Text {
     pub halign: u16,
     pub valign: u16,
     pub style: String,
+}
+
+/// 图纸空间布局（Paper Space）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Layout {
+    pub name: String,
+    #[serde(default)]
+    pub tab_order: i32,
+    #[serde(default)]
+    pub entities: Vec<Entity>,
 }
 
 /// 图框 / 拆图页。
@@ -153,10 +167,25 @@ pub enum EntityKind {
         /// 块属性文本（ATTDEF/ATTRIB），随 INSERT 变换一起绘制。
         #[serde(default)]
         attribs: Vec<Entity>,
+        /// XCLIP 裁剪多边形（世界坐标；空=不裁剪）。
+        #[serde(default)]
+        clip: Vec<[f64; 2]>,
     },
     /// 实心填充（SOLID / TRACE），按顶点顺序画闭合折线。
     Solid {
         pts: Vec<[f64; 2]>,
+    },
+    /// 图纸空间视口：把模型空间按视图中心/视图高度显示在图纸矩形内。
+    Viewport {
+        center: [f64; 2],
+        width: f64,
+        height: f64,
+        #[serde(default)]
+        view_ctr: [f64; 2],
+        #[serde(default)]
+        view_size: f64,
+        #[serde(default)]
+        twist: f64,
     },
     /// 图案/实心填充：一组闭合边界环。
     Hatch {
@@ -201,6 +230,9 @@ pub struct Scene {
     /// 块定义：块句柄 → 局部坐标实体列表（Rust 侧做 INSERT 展开）。
     #[serde(default, skip_serializing)]
     pub blocks: std::collections::BTreeMap<u64, Vec<Entity>>,
+    /// 图纸空间布局（不含模型空间；模型空间仍走 entities）。
+    #[serde(default, skip_serializing)]
+    pub layouts: Vec<Layout>,
 }
 
 impl Scene {

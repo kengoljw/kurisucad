@@ -526,6 +526,14 @@ pub struct RenderOptions {
     pub width: Option<u32>,
     /// 按图框拆图。
     pub sheets: bool,
+    /// 图纸空间布局名；None 渲染模型空间。
+    pub layout: Option<String>,
+    /// PDF 单页渲染世界窗口 [minx,miny,maxx,maxy]（当前视图/框选窗口导出）。
+    pub window: Option<[f64; 4]>,
+    /// PDF 输出图幅（已按横竖向排好的宽、高，单位毫米）。
+    pub paper_mm: Option<(f32, f32)>,
+    /// PDF 比例尺分母（1:N，图纸单位按毫米）；None 自动适配图幅。
+    pub scale_denom: Option<f64>,
 }
 
 /// 调用 `gocad.exe render <input> --out <file> [--width N] [--sheets]`。
@@ -549,6 +557,26 @@ pub fn run_render(
     }
     if opts.sheets {
         args.push("--sheets".to_string());
+    }
+    if let Some(layout) = opts.layout.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--layout".to_string());
+        args.push(layout.to_string());
+    }
+    if let Some(w) = opts.window {
+        args.push("--window".to_string());
+        args.push(format!("{:.6},{:.6},{:.6},{:.6}", w[0], w[1], w[2], w[3]));
+    }
+    if let Some((pw, ph)) = opts.paper_mm {
+        if pw > 0.0 && ph > 0.0 {
+            args.push("--paper".to_string());
+            args.push(format!("{pw:.3}x{ph:.3}"));
+        }
+    }
+    if let Some(denom) = opts.scale_denom {
+        if denom > 0.0 {
+            args.push("--scale".to_string());
+            args.push(format!("{denom:.6}"));
+        }
     }
     let (code, _stdout, stderr) = run_status(exe, &args, timeout, false)?;
     if code != 0 {

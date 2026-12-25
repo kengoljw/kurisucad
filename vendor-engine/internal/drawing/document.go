@@ -48,12 +48,18 @@ type Document struct {
 	// blocks 的 PAPER_SPACE 块头内）不同，需要单独存档；不参与模型空间
 	// 渲染，仅保证解码结果可见（审计/对照）。
 	PspaceSpace []any
+	// ExtraPrimitives 预展开的附加图元（如布局视口内的模型空间内容，
+	// 已变换到图纸空间坐标）；由布局渲染合成文档使用，不参与 scene 导出。
+	ExtraPrimitives []Primitive
 	// R2013+ 内部对象：命名字典与扩展记录（键 = 对象句柄）
 	Dictionaries map[uint64]*object.ObjDictionary
 	InternalObjs map[uint64]*object.ObjGeneric
-	Xrecs        map[uint64]*object.ObjXrecord // LAYER handle → 颜色
-	skipped      int                           // 解码失败被跳过的对象数
-	ByHandle     map[uint64]any                // 实体句柄 → 实体对象（审计/round-trip 用）
+	// SPATIAL_FILTER 对象与 INSERT 句柄 → 裁剪过滤器（XCLIP）
+	SpatialFilters map[uint64]*SpatialFilter
+	BlockClips     map[uint64]*SpatialFilter
+	Xrecs          map[uint64]*object.ObjXrecord // LAYER handle → 颜色
+	skipped        int                           // 解码失败被跳过的对象数
+	ByHandle       map[uint64]any                // 实体句柄 → 实体对象（审计/round-trip 用）
 	// UnsupportedEntityCounts 记录 DXF 模型空间中解析器未建模并跳过的实体类型数量。
 	UnsupportedEntityCounts map[string]int
 	// UnsupportedBlockEntityCounts 按块句柄记录块定义中解析器跳过的实体类型数量。
@@ -140,14 +146,15 @@ func Parse(data []byte) (*Document, error) {
 		return parsePreR13Document(data)
 	}
 	doc := &Document{
-		Ver:          version,
-		Codepage:     container.ReadCodepage(data),
-		Blocks:       make(map[uint64][]any),
-		Attribs:      make(map[uint64]*entity.EntAttrib),
-		LayerColors:  make(map[uint64]LayerColor),
-		Dictionaries: make(map[uint64]*object.ObjDictionary),
-		Xrecs:        make(map[uint64]*object.ObjXrecord),
-		InternalObjs: make(map[uint64]*object.ObjGeneric),
+		Ver:            version,
+		Codepage:       container.ReadCodepage(data),
+		Blocks:         make(map[uint64][]any),
+		Attribs:        make(map[uint64]*entity.EntAttrib),
+		LayerColors:    make(map[uint64]LayerColor),
+		Dictionaries:   make(map[uint64]*object.ObjDictionary),
+		Xrecs:          make(map[uint64]*object.ObjXrecord),
+		SpatialFilters: make(map[uint64]*SpatialFilter),
+		InternalObjs:   make(map[uint64]*object.ObjGeneric),
 	}
 	switch version {
 	case container.VerR2007:
@@ -271,6 +278,18 @@ func (d *Document) decodeObjects(fileData []byte) error {
 			continue
 		}
 		name := objrec.EntityTypeName(h.TypeCode, dynamicTypes)
+		if name == "SPATIAL_FILTER" {
+			r := rec.BodyBitStream()
+			if sf, err := DecodeSpatialFilter(r, rec, h, d.Ver); err == nil {
+				if d.SpatialFilters == nil {
+					d.SpatialFilters = make(map[uint64]*SpatialFilter)
+				}
+				d.SpatialFilters[ref.Handle] = sf
+			} else if os.Getenv("CAD_DECODE_DBG") != "" {
+				fmt.Fprintf(os.Stderr, "[spatial] h=%d %v\n", ref.Handle, err)
+			}
+			continue
+		}
 		// 实体判定优先（WIPEOUT/LIGHT 等实体类不再被 UNKNOWN 对象兜底截走）
 		if name == "" || !objrec.IsEntityType(h.TypeCode, dynamicTypes) {
 			if decodeInternalObjectOK(h.TypeCode, name) {
@@ -311,6 +330,8 @@ func (d *Document) decodeObjects(fileData []byte) error {
 	}
 	// 对象图遍历完成后聚合 POLYLINE 顶点（VERTEX 子实体按 owner 归属）
 	d.AssemblePolylineChildren()
+	d.loadSpatialFilters(objectsData, index, d.objRecordR2010Plus())
+	d.BlockClips = d.resolveSpatialFilters()
 	return nil
 }
 
@@ -332,7 +353,14 @@ func (d *Document) Classify(ent any) {
 	}
 	switch {
 	case ec.Common().Mode == 1:
-		// 图纸空间实体：不进模型空间渲染
+		// 图纸空间实体：不进模型空间渲染，但必须按 owner 归档到对应
+		// 图纸空间块（LAYOUT 对象引用的 BLOCK_HEADER），否则布局内容会
+		// 在分类阶段丢失、只剩空布局。
+		if owner := ec.Common().Owner; owner != 0 {
+			d.Blocks[owner] = append(d.Blocks[owner], ent)
+		} else {
+			d.PspaceSpace = append(d.PspaceSpace, ent)
+		}
 	case ec.Common().Mode == 0:
 		// 块定义内容：按 owner 归属（模型空间块头的内容渲染时按最大块启发式并入）
 		if owner := ec.Common().Owner; owner != 0 {
@@ -594,6 +622,7 @@ func parseR2000Document(data []byte) (*Document, error) {
 	doc.Dictionaries = make(map[uint64]*object.ObjDictionary)
 	doc.Xrecs = make(map[uint64]*object.ObjXrecord)
 	doc.InternalObjs = make(map[uint64]*object.ObjGeneric)
+	doc.SpatialFilters = make(map[uint64]*SpatialFilter)
 	objectMap, err := container.ReadR2000Section(data, container.R2000SecObjectMap)
 	if err != nil {
 		return nil, fmt.Errorf("cad: 加载对象图失败: %w", err)
@@ -643,6 +672,16 @@ func parseR2000Document(data []byte) (*Document, error) {
 			continue
 		}
 		name := objrec.EntityTypeName(h.TypeCode, dynamicTypes)
+		if name == "SPATIAL_FILTER" {
+			r := rec.BodyBitStream()
+			if sf, err := DecodeSpatialFilter(r, rec, h, doc.Ver); err == nil {
+				if doc.SpatialFilters == nil {
+					doc.SpatialFilters = make(map[uint64]*SpatialFilter)
+				}
+				doc.SpatialFilters[ref.Handle] = sf
+			}
+			continue
+		}
 		if name == "XRECORD" {
 			// R13/R14 的 XRECORD 为类类型（type≥500 经类名表解析），非固定 0x4F
 			r := rec.BodyBitStream()
@@ -690,6 +729,8 @@ func parseR2000Document(data []byte) (*Document, error) {
 	}
 	// 对象图遍历完成后聚合 POLYLINE 顶点（VERTEX 子实体按 owner 归属）
 	doc.AssemblePolylineChildren()
+	doc.loadSpatialFilters(data, refs, false)
+	doc.BlockClips = doc.resolveSpatialFilters()
 	return doc, nil
 }
 

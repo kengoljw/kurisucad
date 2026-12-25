@@ -27,6 +27,36 @@
 - `cv-cli verify` 的 `by_kind` 里能看到 `proxy` / `proxy_empty` / `proxy_entities` /
   `proxy_rendered` / `tch_classes` 统计。
 
+## 兼容性补齐记录（2026-12-25）
+
+- 4 个浩辰样本复验：`skipped_other` 已全部定位并处理——`WIPEOUT` 按裁剪/图像边界输出闭合折线，
+  `MULTILEADER` 输出引线折线与文字，`BLOCK / ENDBLK` 属于块结构标记不计入实体总数。
+  复验结果 4/4 `ok`，`skipped=0`，`serialized + skipped = entities`。
+- 图纸空间布局：侧车按 `LAYOUT` 对象导出布局名称与图纸空间块内容（DXF 按 `*Paper_Space` 块兜底，
+  pre-R13 按 `PspaceSpace` 存档），主程序在底部「模型 / 布局」标签切换。
+- 代理图形：`pxSubentColor` 的 ACI 索引色按调色板还原为 RGB；状态栏区分
+  「代理图形可显示」与「含代理对象但未保存代理图形」。
+
+## 块参照裁切（XCLIP）与图层状态（2026-12-25）
+
+- **XCLIP 块参照裁切**：浩辰/天正图纸大量使用块参照空间裁剪（`ACAD_FILTER` 扩展字典 →
+  `SPATIAL` → `SPATIAL_FILTER` 对象）。`gocad.exe` 现在按 LibreDWG dwg2.spec 解码
+  `SPATIAL_FILTER`，从扩展字典图关联到 INSERT，并在场景 NDJSON 的 `insert` 行输出
+  `clip` 世界坐标裁剪多边形；侧车渲染（PNG/SVG/PDF）、图框检测和主程序交互渲染
+  （含惰性块实例缓存）都会把块内几何/文字裁剪到该多边形内。铺装填充块不再溢出到
+  建筑、道路等非铺装区域。
+- **图层开关/冻结/打印标志**：`LAYER` 记录 R2000+ 的 `flag0` 位包（frozen / off /
+  frozen_in_new / locked / plotflag）此前未解析，所有图层都被当成可见；现在按位解析并
+  在场景 `layer` 行输出 `off`/`frozen`/`plot`，主程序初始按 `!frozen && !off` 显示，
+  侧车渲染跳过关闭/冻结图层；DXF 负颜色索引同样识别为 off。
+- **块内 0 层/ByBlock 继承**：块内 0 层实体继承 INSERT 所在图层，显式颜色缺省时继承
+  INSERT 的 ByBlock 颜色；INSERT 所在图层隐藏时整棵块子树跳过。主程序展平（普通与
+  惰性块缓存）和 Go 侧车渲染统一按该规则处理。
+- **矢量展开预算**：侧车矢量/PDF 展开预算由 2,000,000 提升到 8,000,000 实体，避免
+  块实例很多的大图（如 K1K1 铺装整合版，完整展开约 313 万图元）后半模型空间被静默截断。
+- **参考实现**：LibreDWG `src/dwg2.spec` 的 `DWG_OBJECT (SPATIAL_FILTER)`、
+  `DWG_TABLE (LAYER)` 与 `COMMON_TABLE_FLAGS` 定义。
+
 ## 代理图形（Proxy Graphics）是怎么显示的
 
 天正/浩辰保存图纸时若开启「保存代理图形」，DWG 的自定义对象里会带一段

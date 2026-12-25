@@ -330,6 +330,7 @@ func (st *DxfState) parseLayerTable() error {
 				idx := c
 				if idx < 0 {
 					idx = -idx
+					lc.Off = true
 				}
 				if idx > 0 && idx <= 257 {
 					lc.Index = uint16(idx)
@@ -577,7 +578,9 @@ func (st *DxfState) parseBlocks() error {
 			}
 			switch {
 			case inPaperSpace:
-				st.skipSpaceEntity(erec) // 图纸空间布局不参与模型空间渲染
+				// 图纸空间布局按块定义存档（owner = 图纸空间块头），供布局视图使用，
+				// 不进模型空间渲染。
+				st.buildBlockEntity(erec, h)
 			case inModelSpace:
 				st.buildSpaceEntity(erec, 2, 0)
 			default:
@@ -646,10 +649,11 @@ var dxfSupportedEntities = map[string]bool{
 // buildEntity 单实体构建主分发：返回 nil 表示该类型不构建（SEQEND 结构
 // 标记按宿主归属或静默跳过、其余未支持类型计数后丢弃）。
 func (st *DxfState) buildEntity(rec *DxfRec, mode uint8, owner uint64) any {
-	// 67=1：图纸空间实体，模型空间渲染不涉及
-	if sp, ok := rec.intVal(67); ok && sp == 1 {
-		st.unsupported++
-		return nil
+	// 67=1：模型空间顶层实体区里的图纸空间实体：构建为 mode=1 并归档到
+	// PspaceSpace（sidecar 作为「图纸空间」布局输出），不再整段丢弃。
+	// 显式按块内实体（mode=0，图纸空间布局块）构建时不过滤。
+	if sp, ok := rec.intVal(67); ok && sp == 1 && mode == 2 {
+		return st.buildEntity(rec, 1, 0)
 	}
 	// 结构标记先行处理（不推进合成句柄，避免挤占真实句柄空间）
 	if rec.Typ == "SEQEND" {

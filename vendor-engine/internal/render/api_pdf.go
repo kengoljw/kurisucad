@@ -132,6 +132,45 @@ func pdfPageLayout(vp drawing.Box2, stdA bool) (pageW, pageH, k, offX, offY floa
 	return
 }
 
+// pdfPageLayoutFor 在 pdfPageLayout 基础上支持显式纸张幅面（mm）与
+// 比例尺（1:N）：指定 PaperWidthMM/PaperHeightMM 时页面物理尺寸固定，
+// ScaleDenom>0 时按 1:N 精确换算（窗口中心对齐页面中心，超出部分由
+// MediaBox 裁剪）；ScaleDenom<=0 时窗口等比适配图纸并留 2% 边距。
+func pdfPageLayoutFor(vp drawing.Box2, opts RenderOptions) (pageW, pageH, k, offX, offY float64) {
+	if opts.PaperWidthMM > 0 && opts.PaperHeightMM > 0 {
+		pageW = opts.PaperWidthMM * pdfMM2PT
+		pageH = opts.PaperHeightMM * pdfMM2PT
+		vw, vh := vp.MaxX-vp.MinX, vp.MaxY-vp.MinY
+		if vw <= 0 || vh <= 0 {
+			vw, vh = 1, 1
+		}
+		cx := (vp.MinX + vp.MaxX) * 0.5
+		cy := (vp.MinY + vp.MaxY) * 0.5
+		if opts.ScaleDenom > 0 {
+			k = pdfMM2PT / opts.ScaleDenom
+		} else {
+			k = math.Min(pageW/vw, pageH/vh) * 0.98
+		}
+		if pageW > pdfMaxPagePt || pageH > pdfMaxPagePt {
+			// 极端自定图幅保持比例钳到查看器上限，避免生成无法打开的 MediaBox
+			f := pdfMaxPagePt / math.Max(pageW, pageH)
+			pageW *= f
+			pageH *= f
+		}
+		if opts.ScaleDenom > 0 {
+			offX = cx - pageW/(2*k)
+			offY = cy - pageH/(2*k)
+		} else {
+			offX = vp.MinX - (pageW-vw*k)/(2*k)
+			offY = vp.MinY - (pageH-vh*k)/(2*k)
+		}
+		pageW = math.Max(pageW, 1)
+		pageH = math.Max(pageH, 1)
+		return
+	}
+	return pdfPageLayout(vp, opts.PageStdA)
+}
+
 // pdfStrokeBatch 单条路径的线段批大小上限：PDF 规范对单 path 子路径数
 // 无硬限制，但超长 path（百万段）在部分查看器上有解析性能/栈深问题，
 // 按千段分批描边（批间 S 结束当前 path，下一批 m 重开）。
@@ -192,7 +231,7 @@ func newPDFEmitter(vp drawing.Box2, nominalWidth int, opts RenderOptions, shaper
 		nominalWidth = 2048
 	}
 	vw := vp.MaxX - vp.MinX
-	pageW, pageH, k, offX, offY := pdfPageLayout(vp, opts.PageStdA)
+	pageW, pageH, k, offX, offY := pdfPageLayoutFor(vp, opts)
 	strokeW := vw / float64(nominalWidth) * 1.5 * k
 	return &pdfEmitter{
 		k:         k,
@@ -738,8 +777,8 @@ type pdfPageMeta struct {
 // 页面对象编号。MediaBox 原点固定 (0,0)，尺寸与内容坐标系统一由
 // pdfPageLayout 计算（stdA 透传 RenderOptions.PageStdA 的 A 系幅面
 // 吸附；此前此处独立折算曾与 emitter 的钳制口径分叉）。
-func appendPDFPage(w *pdfWriter, content []byte, vp drawing.Box2, stdA bool) int {
-	pw, ph, _, _, _ := pdfPageLayout(vp, stdA)
+func appendPDFPage(w *pdfWriter, content []byte, vp drawing.Box2, opts RenderOptions) int {
+	pw, ph, _, _, _ := pdfPageLayoutFor(vp, opts)
 	cnum := w.addStream(content)
 	pnum := w.alloc()
 	body := make([]byte, 0, 128)
@@ -821,36 +860,48 @@ func RenderPDF(doc *drawing.Document, opts RenderOptions) ([]byte, error) {
 	if opts.Background == (color.RGBA{}) {
 		opts.Background = color.RGBA{255, 255, 255, 255}
 	}
-	// 与 RenderSVG 完全一致的展开与过滤管线（矢量预算：大图全展开）
-	prim := drawing.NewTessellator(doc)
-	prim.Budget = svgExpandBudget
-	prims := prim.ExpandAll()
-	prims = filterRadiatingStrokes(prims)
-	bbox := quantileSheetBounds(prims)
-	if bbox.Invalid() {
-		bbox = drawing.Box2{MinX: 0, MinY: 0, MaxX: 1, MaxY: 1}
+	var vp drawing.Box2
+	var sp *sheetPipeline
+	crop := false
+	if opts.Window != nil {
+		vp = *opts.Window
+		if !(vp.MaxX > vp.MinX && vp.MaxY > vp.MinY) {
+			return nil, fmt.Errorf("cad: 渲染窗口无效")
+		}
+		sp = prepareSheets(doc)
+		crop = true
+	} else {
+		// 与 RenderSVG 完全一致的展开与过滤管线（矢量预算：大图全展开）
+		prim := drawing.NewTessellator(doc)
+		prim.Budget = svgExpandBudget
+		prims := prim.ExpandAll()
+		prims = filterRadiatingStrokes(prims)
+		bbox := quantileSheetBounds(prims)
+		if bbox.Invalid() {
+			bbox = drawing.Box2{MinX: 0, MinY: 0, MaxX: 1, MaxY: 1}
+		}
+		prims = dropOriginAnchored(prims, bbox)
+		marginX := (bbox.MaxX - bbox.MinX) * 0.05
+		marginY := (bbox.MaxY - bbox.MinY) * 0.05
+		if marginX == 0 && marginY == 0 {
+			marginX, marginY = 1, 1
+		} else if marginX == 0 {
+			marginX = marginY
+		} else if marginY == 0 {
+			marginY = marginX
+		}
+		vp = drawing.Box2{
+			MinX: bbox.MinX - marginX, MinY: bbox.MinY - marginY,
+			MaxX: bbox.MaxX + marginX, MaxY: bbox.MaxY + marginY,
+		}
+		sp = &sheetPipeline{doc: doc, prims: prims}
 	}
-	prims = dropOriginAnchored(prims, bbox)
-	marginX := (bbox.MaxX - bbox.MinX) * 0.05
-	marginY := (bbox.MaxY - bbox.MinY) * 0.05
-	if marginX == 0 && marginY == 0 {
-		marginX, marginY = 1, 1
-	} else if marginX == 0 {
-		marginX = marginY
-	} else if marginY == 0 {
-		marginY = marginX
-	}
-	vp := drawing.Box2{
-		MinX: bbox.MinX - marginX, MinY: bbox.MinY - marginY,
-		MaxX: bbox.MaxX + marginX, MaxY: bbox.MaxY + marginY,
-	}
-	sp := &sheetPipeline{doc: doc, prims: prims}
-	content := renderPagePDF(sp, vp, opts.Width, opts, newPDFShaper(opts.FontPath), false)
+	content := renderPagePDF(sp, vp, opts.Width, opts, newPDFShaper(opts.FontPath), crop)
 
 	w := &pdfWriter{}
 	catalogNum := w.alloc() // 对象 1 约定 Catalog
 	pagesNum := w.alloc()
-	pnum := appendPDFPage(w, content, vp, opts.PageStdA)
+	pnum := appendPDFPage(w, content, vp, opts)
 	w.set(pagesNum, []byte(fmt.Sprintf("<< /Type /Pages /Kids [%d 0 R] /Count 1 >>", pnum)))
 	w.set(catalogNum, []byte(fmt.Sprintf("<< /Type /Catalog /Pages %d 0 R >>", pagesNum)))
 	return w.bytes(), nil
@@ -870,7 +921,7 @@ func RenderSheetPDF(doc *drawing.Document, sheet Sheet, opts RenderOptions) ([]b
 	w := &pdfWriter{}
 	catalogNum := w.alloc()
 	pagesNum := w.alloc()
-	pnum := appendPDFPage(w, content, vp, opts.PageStdA)
+	pnum := appendPDFPage(w, content, vp, opts)
 	w.set(pagesNum, []byte(fmt.Sprintf("<< /Type /Pages /Kids [%d 0 R] /Count 1 >>", pnum)))
 	w.set(catalogNum, []byte(fmt.Sprintf("<< /Type /Catalog /Pages %d 0 R >>", pagesNum)))
 	return w.bytes(), nil
@@ -932,7 +983,7 @@ func RenderSheetsPDF(doc *drawing.Document, opts RenderOptions) ([]byte, error) 
 	pagesNum := w.alloc()
 	pageObjs := make([]int, 0, len(pages))
 	for i := range pages {
-		pageObjs = append(pageObjs, appendPDFPage(w, pages[i].content, pages[i].vp, opts.PageStdA))
+		pageObjs = append(pageObjs, appendPDFPage(w, pages[i].content, pages[i].vp, opts))
 	}
 	kids := make([]string, len(pageObjs))
 	for i, p := range pageObjs {

@@ -14,6 +14,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/unitedrhino/go-cad/internal/drawing"
 	"github.com/unitedrhino/go-cad/internal/entity"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
@@ -457,9 +458,12 @@ func decodeProxyChunk(typ uint32, r *pxReader, layer int, handle string, st *pxS
 	case pxSubentColor:
 		v, ok := r.rl()
 		if ok && v > 0 && v < 256 {
-			// ACI → RGB（简单近似：用 go-cad 内置调色板经 layer 取色不现实，这里仅记索引色）
-			st.hasColor = false
-			_ = v
+			if cr, cg, cb, ok := drawing.AciColor(uint16(v), true); ok {
+				st.hasColor = true
+				st.r, st.g, st.b = cr, cg, cb
+			} else {
+				st.hasColor = false
+			}
 		}
 		return nil
 	case pxSubentTrue:

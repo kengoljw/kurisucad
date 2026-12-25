@@ -293,9 +293,11 @@ pub fn entity_polylines(e: &Entity, view_scale: f64) -> Vec<Vec<[f64; 2]>> {
             .filter(|l| l.len() >= 2)
             .cloned()
             .collect(),
-        EntityKind::Point { .. } | EntityKind::Text(_) | EntityKind::MText { .. } | EntityKind::Insert { .. } => {
-            vec![]
-        }
+        EntityKind::Point { .. }
+        | EntityKind::Text(_)
+        | EntityKind::MText { .. }
+        | EntityKind::Insert { .. }
+        | EntityKind::Viewport { .. } => vec![],
     }
 }
 

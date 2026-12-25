@@ -13,6 +13,32 @@ use std::sync::OnceLock;
 
 use crate::icons_data::ICONS;
 
+/// 少量额外图标（不依赖外部生成器，直接按同一 24×24 视口写法存路径）。
+const EXTRA_ICONS: &[(&str, &[&str])] = &[
+    (
+        "eye",
+        &[
+            "M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0",
+            "M21 12c-2.4 4 -5.4 6 -9 6c-4.8 0 -8 -4 -9 -6c2.4 -4 5.4 -6 9 -6c4.8 0 8 4 9 6",
+        ],
+    ),
+    (
+        "clock",
+        &[
+            "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0",
+            "M12 7v5l3 2",
+        ],
+    ),
+    (
+        "printer",
+        &[
+            "M17 17h2a2 2 0 0 0 2 -2v-4a2 2 0 0 0 -2 -2h-14a2 2 0 0 0 -2 2v4a2 2 0 0 0 2 2h2",
+            "M17 9v-4a2 2 0 0 0 -2 -2h-6a2 2 0 0 0 -2 2v4",
+            "M7 13a1 1 0 0 1 1 -1h8a1 1 0 0 1 1 1v6a1 1 0 0 1 -1 1h-8a1 1 0 0 1 -1 -1v-6z",
+        ],
+    ),
+];
+
 const VIEW: f32 = 24.0;
 
 const STROKE: f32 = 2.0;
@@ -26,7 +52,7 @@ fn cache() -> &'static HashMap<&'static str, Geom> {
     static CACHE: OnceLock<HashMap<&'static str, Geom>> = OnceLock::new();
     CACHE.get_or_init(|| {
         let mut map = HashMap::new();
-        for (name, paths) in ICONS {
+        for (name, paths) in ICONS.iter().chain(EXTRA_ICONS.iter()) {
             if let Some(g) = build(paths) {
                 map.insert(*name, g);
             }
@@ -534,6 +560,53 @@ pub fn button_selected(
     } else {
         resp.on_hover_text(format!("{tip}（暂不可用）"))
     }
+}
+
+/// 图标菜单按钮：外观与图标按钮一致，点击弹出菜单；悬停显示文字提示。
+/// 菜单内容由调用方在 `add_contents` 里绘制，返回其返回值（菜单未打开时为 None）。
+pub fn menu_button<R>(
+    ui: &mut egui::Ui,
+    name: &str,
+    tip: &str,
+    size: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(size, size),
+        egui::Sense::click(),
+    );
+    let visuals = ui.visuals().clone();
+    let popup_id = egui::Popup::default_response_id(&resp);
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let radius = 5.0;
+    if open {
+        ui.painter().rect_filled(
+            rect.shrink(1.0),
+            radius,
+            visuals.selection.bg_fill.gamma_multiply(0.30),
+        );
+    } else if resp.hovered() {
+        ui.painter().rect_filled(
+            rect.shrink(1.0),
+            radius,
+            visuals.widgets.hovered.bg_fill,
+        );
+    }
+    let color = if open {
+        visuals.selection.bg_fill
+    } else {
+        visuals.text_color()
+    };
+    paint(ui.painter(), rect.shrink(size * 0.17), name, color);
+
+    let label = if tip.is_empty() { name } else { tip };
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+    });
+    let resp = if open { resp } else { resp.on_hover_text(tip) };
+    egui::Popup::menu(&resp)
+        .show(add_contents)
+        .map(|r| r.inner)
 }
 
 pub fn menu_item(

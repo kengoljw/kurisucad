@@ -3,7 +3,7 @@
 //! 侧车输出为 NDJSON，逐行解析为 cv-core 的 Scene。schema 升版即破坏性变更，
 //! 本 crate 只认 schema=1，不匹配直接报错，不猜字段。
 
-use cv_core::{Entity, EntityKind, Scene, Text};
+use cv_core::{Entity, EntityKind, Layout, Scene, Text};
 use serde_json::Value;
 
 /// 侧车 scene.ndjson 的 schema 版本，写死合同。
@@ -129,6 +129,27 @@ pub fn parse_scene(ndjson: &str) -> Result<Scene, ParseError> {
                 }
                 scene.blocks.insert(handle, list);
             }
+            "layout" => {
+                let name = v
+                    .get("name")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let tab_order = v.get("tab_order").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+                let mut entities = Vec::new();
+                if let Some(arr) = v.get("entities").and_then(|x| x.as_array()) {
+                    for row in arr {
+                        if let Ok(e) = parse_entity(row) {
+                            entities.push(e);
+                        }
+                    }
+                }
+                scene.layouts.push(Layout {
+                    name,
+                    tab_order,
+                    entities,
+                });
+            }
             "end" => break,
             _ => {
                 // 未知类型行：向前兼容容忍，跳过。
@@ -240,8 +261,35 @@ fn parse_entity(v: &Value) -> Result<Entity, String> {
                 scale: arr2(v, "scale").unwrap_or([1.0, 1.0]),
                 rot: v.get("rot").and_then(|x| x.as_f64()).unwrap_or(0.0),
                 attribs,
+                clip: v
+                    .get("clip")
+                    .and_then(|c| c.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|p| {
+                                let a = p.as_array()?;
+                                if a.len() >= 2 {
+                                    Some([
+                                        a[0].as_f64()?,
+                                        a[1].as_f64()?,
+                                    ])
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             }
         }
+        "viewport" => EntityKind::Viewport {
+            center: arr2(v, "center").unwrap_or([0.0, 0.0]),
+            width: v.get("width").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            height: v.get("height").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            view_ctr: arr2(v, "view_ctr").unwrap_or([0.0, 0.0]),
+            view_size: v.get("view_size").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            twist: v.get("twist").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        },
         "solid" => EntityKind::Solid {
             pts: v.get("pts").map(pts).unwrap_or_default(),
         },
@@ -421,6 +469,20 @@ mod tests {
         assert_eq!(s.entities.len(), 1);
         assert_eq!(s.stats.serialized, 1);
         assert_eq!(s.stats.skipped, 1);
+    }
+
+    #[test]
+    fn parses_layout_entities() {
+        let ndjson = r#"{"type":"meta","schema":1,"dwg":"AC1027","units":"mm","insunits":4,"extmin":[0,0],"extmax":[100,100]}
+{"type":"entity","kind":"line","layer":0,"handle":"1A","p1":[0,0],"p2":[10,10]}
+{"type":"layout","name":"Layout1","tab_order":1,"entities":[{"type":"entity","kind":"polyline","layer":0,"handle":"20","closed":true,"pts":[[0,0],[10,0],[10,10]]}]}
+{"type":"end"}
+"#;
+        let s = parse_scene(ndjson).unwrap();
+        assert_eq!(s.entities.len(), 1);
+        assert_eq!(s.layouts.len(), 1);
+        assert_eq!(s.layouts[0].name, "Layout1");
+        assert_eq!(s.layouts[0].entities.len(), 1);
     }
 
     #[test]

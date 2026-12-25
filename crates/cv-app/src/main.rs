@@ -23,7 +23,12 @@ mod theme;
 mod titlebar;
 #[allow(dead_code)]
 mod winbar;
+mod commands;
+mod pdf_export;
+mod markup;
+mod tabs;
 
+use commands::Cmd;
 use cv_core::{Scene, Text, View};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 use std::collections::{HashMap, HashSet};
@@ -172,9 +177,15 @@ struct FrameCache {
     shapes: Vec<egui::Shape>,
 }
 
-fn hash_layers(visible: &[bool]) -> u64 {
+fn hash_layers(
+    visible: &[bool],
+    overrides: &[Option<[u8; 3]>],
+    gray_mode: bool,
+) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     visible.hash(&mut h);
+    overrides.hash(&mut h);
+    gray_mode.hash(&mut h);
     h.finish()
 }
 
@@ -184,8 +195,170 @@ struct LoadResult {
 }
 
 struct ExportResult {
+    tab_id: u64,
     path: PathBuf,
     res: Result<(), String>,
+}
+
+struct ExportDialogPick {
+    tab_id: u64,
+    file: PathBuf,
+    fmt: &'static str,
+    sheets: bool,
+    layout: Option<String>,
+    out: Option<PathBuf>,
+}
+
+struct ViewPngPick {
+    tab_id: u64,
+    out: Option<PathBuf>,
+}
+
+/// 当前视图/窗口 PDF 导出规格：已解析好的世界窗口、纸张毫米尺寸与比例尺。
+#[derive(Clone)]
+struct PdfWindowSpec {
+    window: [f64; 4],
+    paper_mm: (f32, f32),
+    /// Some(N) = 1:N；None = 自动适配图幅
+    scale_denom: Option<f64>,
+    /// 状态栏/日志描述，例如 "A3 横向 1:100"
+    desc: String,
+    view_label: &'static str,
+}
+
+struct ViewPdfPick {
+    tab_id: u64,
+    file: PathBuf,
+    layout: Option<String>,
+    spec: PdfWindowSpec,
+    out: Option<PathBuf>,
+}
+
+/// 单击位置有多个重叠对象时弹出的选择菜单。
+#[derive(Clone)]
+struct PickMenuItem {
+    sel: markup::Selection,
+    label: String,
+}
+
+#[derive(Clone)]
+struct PickMenu {
+    pos: Pos2,
+    items: Vec<PickMenuItem>,
+    just_opened: bool,
+}
+
+/// 每个标签页一份完整文档状态：场景、视图、图层显隐、查找和测量互不影响。
+struct TabState {
+    id: u64,
+    file: Option<PathBuf>,
+    /// None = 模型空间；Some(i) = scene.layouts[i] 图纸空间布局。
+    layout: Option<usize>,
+    scene: Option<Scene>,
+    flat: Option<flatten::FlatScene>,
+    /// 模型空间展平结果（在图纸空间查看时为视口提供模型内容）。
+    model_flat: Option<flatten::FlatScene>,
+    view: View,
+    layers_visible: Vec<bool>,
+    /// 图层指定显示色（None=按图层原色；灰显模式下 None 显示为灰色）。
+    layers_color_override: Vec<Option<[u8; 3]>>,
+    /// 标准式样：灰显全部未标亮图层。
+    gray_mode: bool,
+    /// 标亮色（灰显时指定给感兴趣图层）。
+    highlight_color: [u8; 3],
+    /// 当前选中的画布对象（按图层快捷显隐/标亮）。
+    selected: Option<markup::Selection>,
+    /// 点击重叠对象后的候选选择菜单。
+    pick_menu: Option<PickMenu>,
+    /// 已提交并保留在画布上的测量/文字标注。
+    annotations: Vec<markup::Annotation>,
+    /// 最近一次测量结果文本（状态栏显示）。
+    measure_text: String,
+    /// 手型平移工具（H 键切换）
+    hand_tool: bool,
+    // 测量（0=关 1=距离 2=面积/周长 3=角度 4=半径/直径 5=折线长度 6=文字标注）
+    measure_kind: u8,
+    measure_pts: Vec<[f64; 2]>,
+    /// 文字标注待确认位置与输入内容。
+    note_at: Option<[f64; 2]>,
+    note_input: String,
+    // 框选缩放起点（屏幕坐标）
+    box_start: Option<Pos2>,
+    // 最近一次视图/指针交互时间：交互中降低绘制细节以保证流畅，停下后再补全
+    last_interaction: std::time::Instant,
+    // 同一视图的已构建绘制形状缓存（防重复构建）
+    frame_cache: Option<FrameCache>,
+    // 固定世界瓦片候选缓存：平移时复用已排序的瓦片候选，只查询新进入视口的瓦片。
+    tile_scale: u64,
+    tile_layers: u64,
+    poly_tile_cache: HashMap<(i64, i64), Vec<(f32, u32)>>,
+    text_tile_cache: HashMap<(i64, i64), Vec<(f32, u32)>>,
+    // 当前搜索命中文字下标集合，用于视口 BVH 直接查高亮
+    search_hit_set: HashSet<usize>,
+    // 查找
+    search_query: String,
+    search_hits: Vec<cv_search::Hit>,
+    search_current: usize,
+
+    loading: bool,
+    load_rx: Option<Receiver<LoadResult>>,
+    error: Option<String>,
+    status: String,
+    needs_fit: bool,
+    /// 下一次取景目标（初始加载时取主图框；空则适应全图）
+    pending_fit_bbox: Option<[f64; 4]>,
+}
+
+impl TabState {
+    fn new(id: u64) -> Self {
+        TabState {
+            id,
+            file: None,
+            layout: None,
+            scene: None,
+            flat: None,
+            model_flat: None,
+            view: View::default(),
+            layers_visible: Vec::new(),
+            layers_color_override: Vec::new(),
+            gray_mode: false,
+            highlight_color: [232, 78, 42],
+            selected: None,
+            pick_menu: None,
+            annotations: Vec::new(),
+            measure_text: String::new(),
+            hand_tool: false,
+            measure_kind: 0,
+            measure_pts: Vec::new(),
+            note_at: None,
+            note_input: String::new(),
+            box_start: None,
+            last_interaction: std::time::Instant::now(),
+            frame_cache: None,
+            tile_scale: 0,
+            tile_layers: 0,
+            poly_tile_cache: HashMap::new(),
+            text_tile_cache: HashMap::new(),
+            search_hit_set: HashSet::new(),
+            search_query: String::new(),
+            search_hits: Vec::new(),
+            search_current: 0,
+            loading: false,
+            load_rx: None,
+            error: None,
+            status: String::from("就绪"),
+            needs_fit: false,
+            pending_fit_bbox: None,
+        }
+    }
+
+    fn title(&self) -> String {
+        self.file
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| String::from("未命名"))
+    }
 }
 
 struct CadviewApp {
@@ -193,24 +366,22 @@ struct CadviewApp {
     dark: bool,
     theme_applied: Option<bool>,
     frame_ready: bool,
-    title_sent: bool,
 
-    scene: Option<Scene>,
-    flat: Option<flatten::FlatScene>,
-    file: Option<PathBuf>,
-    view: View,
-    layers_visible: Vec<bool>,
+    tabs: Vec<TabState>,
+    active_tab: usize,
+    next_tab_id: u64,
+    window_title: String,
+    fullscreen: bool,
     cursor_world: Option<[f64; 2]>,
 
-    loading: bool,
-    load_rx: Option<Receiver<LoadResult>>,
     exporting: bool,
     export_rx: Option<Receiver<ExportResult>>,
     /// 文件对话框在后台线程弹出（不阻塞当前帧），结果经通道取回。
-    open_dialog_rx: Option<Receiver<Option<PathBuf>>>,
-    export_dialog_rx: Option<Receiver<(&'static str, bool, Option<PathBuf>)>>,
-    view_png_dialog_rx: Option<Receiver<Option<PathBuf>>>,
-    view_png_save_rx: Option<Receiver<Result<PathBuf, String>>>,
+    open_dialog_rx: Option<Receiver<Vec<PathBuf>>>,
+    export_dialog_rx: Option<Receiver<ExportDialogPick>>,
+    view_png_dialog_rx: Option<Receiver<ViewPngPick>>,
+    view_pdf_dialog_rx: Option<Receiver<ViewPdfPick>>,
+    view_png_save_rx: Option<Receiver<(u64, Result<PathBuf, String>)>>,
     instance_rx: Option<Receiver<String>>,
     recent: Vec<String>,
 
@@ -221,35 +392,29 @@ struct CadviewApp {
     engine_info: Option<Result<cv_engine::EngineInfo, String>>,
     icon_tex: Option<egui::TextureHandle>,
 
-    error: Option<String>,
-    status: String,
     show_layers: bool,
     show_info: bool,
-    needs_fit: bool,
-    /// 下一次取景目标（初始加载时取主图框；空则适应全图）
-    pending_fit_bbox: Option<[f64; 4]>,
     /// 图层面板收窄（true = 收窄成图标条）
     layers_collapsed: bool,
     /// 图纸信息面板收窄
     info_collapsed: bool,
-    /// 手型平移工具（H 键切换）
-    hand_tool: bool,
-    // 测量（0=关 1=两点距离 2=面积/周长）
-    measure_kind: u8,
-    measure_pts: Vec<[f64; 2]>,
-    // 框选缩放起点（屏幕坐标）
-    box_start: Option<Pos2>,
-    // 最近一次视图/指针交互时间：交互中降低绘制细节以保证流畅，停下后再补全
-    last_interaction: std::time::Instant,
-    // 同一视图的已构建绘制形状缓存（防重复构建）
-    frame_cache: Option<FrameCache>,
-    // 当前搜索命中文字下标集合，用于视口 BVH 直接查高亮
-    search_hit_set: HashSet<usize>,
-
-    // 查找
-    search_query: String,
-    search_hits: Vec<cv_search::Hit>,
-    search_current: usize,
+    /// 左侧图层面板展开时的宽度（拖动右边缘调整）
+    layers_width: f32,
+    layers_width_dirty: bool,
+    /// 当前画布屏幕矩形（悬浮选中工具条与当前视图窗口换算用）
+    canvas_rect: Rect,
+    /// 上一次绘制的选中对象悬浮工具条矩形（用于避免点击穿透到画布）
+    sel_toolbar_rect: Rect,
+    /// 当前视图/窗口 PDF 导出对话框状态
+    view_pdf_open: bool,
+    view_pdf_scope: pdf_export::ViewPdfScope,
+    view_pdf_paper: usize,
+    view_pdf_landscape: bool,
+    view_pdf_scale_auto: bool,
+    view_pdf_scale_denom: f64,
+    view_pdf_window: Option<[f64; 4]>,
+    view_pdf_picking: bool,
+    view_pdf_pick_start: Option<Pos2>,
     focus_search: bool,
 }
 
@@ -267,20 +432,18 @@ impl CadviewApp {
             dark: cfg.dark,
             theme_applied: None,
             frame_ready: false,
-            title_sent: false,
-            scene: None,
-            flat: None,
-            file: None,
-            view: View::default(),
-            layers_visible: Vec::new(),
+            tabs: Vec::new(),
+            active_tab: 0,
+            next_tab_id: 0,
+            window_title: String::new(),
+            fullscreen: false,
             cursor_world: None,
-            loading: false,
-            load_rx: None,
             exporting: false,
             export_rx: None,
             open_dialog_rx: None,
             export_dialog_rx: None,
             view_png_dialog_rx: None,
+            view_pdf_dialog_rx: None,
             view_png_save_rx: None,
             instance_rx,
             recent,
@@ -290,29 +453,27 @@ impl CadviewApp {
             about_open: false,
             engine_info: None,
             icon_tex: None,
-            error: None,
-            status: String::from("就绪"),
             show_layers: cfg.show_layers,
             show_info: cfg.show_info,
-            needs_fit: false,
-            pending_fit_bbox: None,
             layers_collapsed: false,
             info_collapsed: false,
-            hand_tool: false,
-            measure_kind: 0,
-            measure_pts: Vec::new(),
-            box_start: None,
-            last_interaction: std::time::Instant::now(),
-            frame_cache: None,
-            search_hit_set: HashSet::new(),
-            search_query: String::new(),
-            search_hits: Vec::new(),
-            search_current: 0,
+            layers_width: cfg.layers_width,
+            layers_width_dirty: false,
+            canvas_rect: Rect::NOTHING,
+            sel_toolbar_rect: Rect::NOTHING,
+            view_pdf_open: false,
+            view_pdf_scope: pdf_export::ViewPdfScope::CurrentView,
+            view_pdf_paper: 3,
+            view_pdf_landscape: true,
+            view_pdf_scale_auto: true,
+            view_pdf_scale_denom: 100.0,
+            view_pdf_window: None,
+            view_pdf_picking: false,
+            view_pdf_pick_start: None,
             focus_search: false,
         };
-        let _ = &ctx;
         if let Some(path) = initial_file {
-            app.start_load(path, &ctx);
+            app.open_path(path, &ctx);
         }
         app
     }
@@ -324,10 +485,13 @@ impl CadviewApp {
             show_info: self.show_info,
             width: self.win_size.0,
             height: self.win_size.1,
+            layers_width: self.layers_width,
         };
         if let Err(e) = self.rt.save_config(&cfg) {
-            if self.error.is_none() {
-                self.error = Some(e);
+            if let Some(doc) = self.active_mut() {
+                if doc.error.is_none() {
+                    doc.error = Some(e);
+                }
             }
         }
     }
@@ -341,20 +505,72 @@ impl CadviewApp {
         ));
     }
 
-    fn start_load(&mut self, path: PathBuf, ctx: &egui::Context) {
-        if self.loading {
+    fn active(&self) -> Option<&TabState> {
+        self.tabs.get(self.active_tab)
+    }
+
+    fn active_mut(&mut self) -> Option<&mut TabState> {
+        self.tabs.get_mut(self.active_tab)
+    }
+
+    fn tab_index_by_id(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    /// 在新标签页中加载图纸；当前就是空标签时直接复用。
+    pub(crate) fn open_path(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let key = path_key(&path);
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.file.as_ref().map(|p| path_key(p) == key).unwrap_or(false))
+        {
+            self.switch_tab(i, ctx);
+            return;
+        }
+        let reuse_empty = self.tabs.is_empty()
+            || self.active().map_or(true, |t| {
+                t.file.is_none() && t.scene.is_none() && t.flat.is_none() && !t.loading
+            });
+        let idx = if reuse_empty {
+            if self.tabs.is_empty() {
+                self.new_tab()
+            } else {
+                self.active_tab
+            }
+        } else {
+            self.new_tab()
+        };
+        self.tabs[idx].file = Some(path.clone());
+        self.switch_tab(idx, ctx);
+        self.start_load_tab(idx, path, ctx);
+    }
+
+    fn new_tab(&mut self) -> usize {
+        self.next_tab_id = self.next_tab_id.wrapping_add(1).max(1);
+        self.tabs.push(TabState::new(self.next_tab_id));
+        self.tabs.len() - 1
+    }
+
+    /// 在指定标签页中启动后台解析；结果回填到该标签页（切到别的标签也不会丢）。
+    fn start_load_tab(&mut self, idx: usize, path: PathBuf, ctx: &egui::Context) {
+        let Some(tab) = self.tabs.get_mut(idx) else {
+            return;
+        };
+        if tab.loading {
             return;
         }
         if !path.is_file() {
-            self.error = Some(format!("文件不存在：{}", path.display()));
+            tab.error = Some(format!("文件不存在：{}", path.display()));
+            tab.status = String::from("加载失败");
             return;
         }
-        self.loading = true;
-        self.error = None;
-        self.status = format!("正在解析 {}…", path.display());
+        tab.loading = true;
+        tab.error = None;
+        tab.status = format!("正在解析 {}…", path.display());
         self.rt.log(&format!("开始解析 {}", path.display()));
         let (tx, rx) = channel();
-        self.load_rx = Some(rx);
+        tab.load_rx = Some(rx);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let res = load_scene(&path);
@@ -366,8 +582,26 @@ impl CadviewApp {
         });
     }
 
-    /// 打开图纸对话框（后台线程弹出，完成后经通道交回主线程）。
-    fn start_open_dialog(&mut self, ctx: &egui::Context) {
+    /// 重新解析当前标签页的源文件。
+    pub(crate) fn reload_active(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.active() else {
+            return;
+        };
+        if tab.loading {
+            return;
+        }
+        let Some(path) = tab.file.clone() else {
+            return;
+        };
+        let idx = self.active_tab;
+        self.tabs[idx].scene = None;
+        self.tabs[idx].flat = None;
+        self.tabs[idx].frame_cache = None;
+        self.start_load_tab(idx, path, ctx);
+    }
+
+    /// 打开图纸对话框（多选，按顺序各开一个标签页）。
+    pub(crate) fn start_open_dialog(&mut self, ctx: &egui::Context) {
         if self.open_dialog_rx.is_some() {
             return;
         }
@@ -377,30 +611,53 @@ impl CadviewApp {
         std::thread::spawn(move || {
             let picked = rfd::FileDialog::new()
                 .add_filter("CAD 图纸", &["dwg", "dxf"])
-                .pick_file();
+                .pick_files()
+                .unwrap_or_default();
             let _ = tx.send(picked);
             ctx.request_repaint();
         });
     }
 
     /// 导出格式的保存对话框在后台线程弹出；确定后再启动导出线程。
-    fn start_export(&mut self, fmt: &'static str, sheets: bool, ctx: &egui::Context) {
+    pub(crate) fn start_export(&mut self, fmt: &'static str, sheets: bool, ctx: &egui::Context) {
         if self.exporting || self.export_dialog_rx.is_some() {
             return;
         }
         if cv_engine::locate_sidecar().is_none() {
-            self.error = Some("找不到侧车 gocad.exe，无法导出".into());
+            if let Some(doc) = self.active_mut() {
+                doc.error = Some("找不到侧车 gocad.exe，无法导出".into());
+            }
             return;
         }
-        let Some(file) = self.file.clone() else {
+        let Some((tab_id, file, layout)) = self.active().and_then(|t| {
+            t.file.as_ref().map(|f| {
+                let layout = if sheets {
+                    None
+                } else {
+                    t.layout
+                        .and_then(|i| t.scene.as_ref().and_then(|s| s.layouts.get(i)))
+                        .map(|l| l.name.clone())
+                };
+                (t.id, f.clone(), layout)
+            })
+        }) else {
             return;
         };
-        let default_name = format!(
-            "{}.{fmt}",
-            file.file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "drawing".into())
-        );
+        let mut stem = file
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "drawing".into());
+        if let Some(lname) = &layout {
+            let safe: String = lname
+                .chars()
+                .map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c })
+                .collect();
+            if !safe.trim().is_empty() {
+                stem.push('-');
+                stem.push_str(safe.trim());
+            }
+        }
+        let default_name = format!("{stem}.{fmt}");
         let (tx, rx) = channel();
         self.export_dialog_rx = Some(rx);
         let ctx = ctx.clone();
@@ -409,26 +666,50 @@ impl CadviewApp {
                 .set_file_name(&default_name)
                 .add_filter(fmt.to_uppercase(), &[fmt])
                 .save_file();
-            let _ = tx.send((fmt, sheets, out));
+            let _ = tx.send(ExportDialogPick {
+                tab_id,
+                file,
+                fmt,
+                sheets,
+                layout,
+                out,
+            });
             ctx.request_repaint();
         });
     }
 
     /// 保存路径已选定：后台线程执行侧车导出。
+    #[allow(clippy::too_many_arguments)]
     fn begin_export(
         &mut self,
+        tab_id: u64,
         file: PathBuf,
         out: PathBuf,
         fmt: &'static str,
         sheets: bool,
+        layout: Option<String>,
+        pdf: Option<PdfWindowSpec>,
         ctx: &egui::Context,
     ) {
         let Some(exe) = cv_engine::locate_sidecar() else {
-            self.error = Some("找不到侧车 gocad.exe，无法导出".into());
+            if let Some(i) = self.tab_index_by_id(tab_id) {
+                self.tabs[i].error = Some("找不到侧车 gocad.exe，无法导出".into());
+            }
             return;
         };
         self.exporting = true;
-        self.status = format!("正在导出 {} {fmt}…", out.display());
+        if let Some(i) = self.tab_index_by_id(tab_id) {
+            let space = layout
+                .as_deref()
+                .map(|n| format!("（布局「{n}」）"))
+                .unwrap_or_default();
+            let extra = pdf
+                .as_ref()
+                .map(|p| format!(" · {} {}", p.view_label, p.desc))
+                .unwrap_or_default();
+            self.tabs[i].status =
+                format!("正在导出{} {} {fmt}{extra}…", space, out.display());
+        }
         let (tx, rx) = channel();
         self.export_rx = Some(rx);
         let ctx = ctx.clone();
@@ -436,10 +717,15 @@ impl CadviewApp {
             let opts = cv_engine::RenderOptions {
                 width: None,
                 sheets,
+                layout,
+                window: pdf.as_ref().map(|p| p.window),
+                paper_mm: pdf.as_ref().map(|p| p.paper_mm),
+                scale_denom: pdf.as_ref().and_then(|p| p.scale_denom),
             };
             let res = cv_engine::run_render(&exe, &file, &out, &opts, cv_engine::DEFAULT_TIMEOUT)
                 .map_err(|e| e.to_string());
             let _ = tx.send(ExportResult {
+                tab_id,
                 path: out.clone(),
                 res,
             });
@@ -448,11 +734,15 @@ impl CadviewApp {
     }
 
     /// 导出当前视图 PNG（所见即所得）：保存对话框在后台线程弹出，确定后经 egui 截屏接口抓取渲染结果。
-    fn start_view_png_export(&mut self, ctx: &egui::Context) {
+    pub(crate) fn start_view_png_export(&mut self, ctx: &egui::Context) {
         if self.view_png_dialog_rx.is_some() || self.view_png_save_rx.is_some() {
             return;
         }
-        let default_name = match &self.file {
+        let Some(tab) = self.active() else {
+            return;
+        };
+        let tab_id = tab.id;
+        let default_name = match &tab.file {
             Some(f) => format!(
                 "{}-view.png",
                 f.file_stem()
@@ -469,33 +759,550 @@ impl CadviewApp {
                 .set_file_name(&default_name)
                 .add_filter("PNG", &["png"])
                 .save_file();
-            let _ = tx.send(out);
+            let _ = tx.send(ViewPngPick { tab_id, out });
             ctx.request_repaint();
         });
+    }
+
+    /// 打开「导出当前视图/窗口 PDF」对话框。
+    pub(crate) fn open_view_pdf_dialog(&mut self) {
+        if self.active().and_then(|t| t.scene.as_ref()).is_none() {
+            return;
+        }
+        self.view_pdf_picking = false;
+        self.view_pdf_pick_start = None;
+        self.view_pdf_open = true;
+        if let Some(doc) = self.active_mut() {
+            doc.box_start = None;
+        }
+    }
+
+    /// 从对话框发起当前视图/窗口 PDF 导出：异步弹保存对话框，确定后走侧车。
+    fn start_view_pdf_export(&mut self, spec: PdfWindowSpec, ctx: &egui::Context) {
+        if self.exporting
+            || self.export_dialog_rx.is_some()
+            || self.view_pdf_dialog_rx.is_some()
+        {
+            return;
+        }
+        if cv_engine::locate_sidecar().is_none() {
+            if let Some(doc) = self.active_mut() {
+                doc.error = Some("找不到侧车 gocad.exe，无法导出".into());
+            }
+            return;
+        }
+        let Some((tab_id, file, layout)) = self.active().and_then(|t| {
+            t.file.as_ref().map(|f| {
+                let layout = t
+                    .layout
+                    .and_then(|i| t.scene.as_ref().and_then(|s| s.layouts.get(i)))
+                    .map(|l| l.name.clone());
+                (t.id, f.clone(), layout)
+            })
+        }) else {
+            return;
+        };
+        let mut stem = file
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "drawing".into());
+        if let Some(lname) = &layout {
+            let safe: String = lname
+                .chars()
+                .map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c })
+                .collect();
+            if !safe.trim().is_empty() {
+                stem.push('-');
+                stem.push_str(safe.trim());
+            }
+        }
+        let suffix = if spec.view_label.contains("窗口") {
+            "window"
+        } else {
+            "view"
+        };
+        let default_name = format!("{stem}-{suffix}.pdf");
+        let (tx, rx) = channel();
+        self.view_pdf_dialog_rx = Some(rx);
+        self.view_pdf_open = false;
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let out = rfd::FileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("PDF", &["pdf"])
+                .save_file();
+            let _ = tx.send(ViewPdfPick {
+                tab_id,
+                file,
+                layout,
+                spec,
+                out,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    /// 选中对象悬浮工具条：在选中对象附近显示图层快捷命令，方便直接操作。
+    fn selection_toolbar_ui(&mut self, ctx: &egui::Context) {
+        let mut cmd: Option<Cmd> = None;
+        let mut rect_out = Rect::NOTHING;
+        if !self.view_pdf_picking && !self.view_pdf_open {
+            let active = self.active_tab;
+            if let Some(doc) = self.tabs.get(active) {
+                if doc.pick_menu.is_none() {
+                    if let Some(sel) = doc.selected {
+                        if let (Some(scene), Some(flat)) = (doc.scene.as_ref(), doc.flat.as_ref())
+                        {
+                            let canvas = self.canvas_rect;
+                            if canvas.width() > 1.0 && canvas.height() > 1.0 {
+                                let lname = scene
+                                    .layers
+                                    .get(sel.layer as usize)
+                                    .map(|l| l.name.clone())
+                                    .filter(|n| !n.is_empty())
+                                    .unwrap_or_else(|| format!("图层 {}", sel.layer));
+                                let title = format!("已选{} · 图层 {}", sel.kind_label(), lname);
+                                let sel_rect = markup::selection_bbox(flat, sel).map(|b| {
+                                    let to_pos = |p: [f64; 2]| {
+                                        let s = doc.view.world_to_screen(p);
+                                        canvas.center() + Vec2::new(s[0], s[1])
+                                    };
+                                    Rect::from_two_pos(
+                                        to_pos([b[0], b[1]]),
+                                        to_pos([b[2], b[3]]),
+                                    )
+                                });
+                                let mut pos = canvas.left_top() + egui::vec2(12.0, 12.0);
+                                if let Some(r) = sel_rect {
+                                    let mut y = r.min.y - 78.0;
+                                    if y < canvas.top() + 8.0 {
+                                        y = r.max.y + 10.0;
+                                    }
+                                    pos = Pos2::new(
+                                        r.min.x.clamp(
+                                            canvas.left() + 8.0,
+                                            (canvas.right() - 340.0).max(canvas.left() + 8.0),
+                                        ),
+                                        y.clamp(
+                                            canvas.top() + 8.0,
+                                            (canvas.bottom() - 96.0).max(canvas.top() + 8.0),
+                                        ),
+                                    );
+                                }
+                                let tab_id = doc.id;
+                                let area = egui::Area::new(egui::Id::unique((
+                                    "selection_toolbar",
+                                    tab_id,
+                                )))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(pos)
+                                .constrain_to(canvas)
+                                .show(ctx, |ui| {
+                                    egui::Frame::popup(ui.style())
+                                        .inner_margin(egui::Margin::symmetric(8, 6))
+                                        .show(ui, |ui| {
+                                            ui.set_max_width(360.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(title).strong(),
+                                                )
+                                                .wrap(),
+                                            );
+                                            ui.add_space(2.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                if ui.small_button("隐藏此层").clicked() {
+                                                    cmd = Some(Cmd::HideSelectedLayer);
+                                                }
+                                                if ui.small_button("仅显示").clicked() {
+                                                    cmd = Some(Cmd::IsolateSelectedLayer);
+                                                }
+                                                if ui.small_button("灰显并标亮").clicked() {
+                                                    cmd = Some(Cmd::HighlightSelectedLayer);
+                                                }
+                                                if ui.small_button("清除选择").clicked() {
+                                                    cmd = Some(Cmd::ClearSelection);
+                                                }
+                                            });
+                                        });
+                                });
+                                rect_out = area.response.rect;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.sel_toolbar_rect = rect_out;
+        if let Some(c) = cmd {
+            self.run_cmd(c, ctx);
+        }
+    }
+
+    /// 「导出当前视图/窗口 PDF」对话框：范围、图幅预设、标准比例尺与适配辅助。
+    fn view_pdf_dialog_ui(&mut self, ctx: &egui::Context) {
+        if !self.view_pdf_open {
+            return;
+        }
+        let current_box = self
+            .active()
+            .and_then(|d| {
+                pdf_export::view_world_box(
+                    d.view.center,
+                    d.view.scale,
+                    self.canvas_rect.width(),
+                    self.canvas_rect.height(),
+                )
+            });
+        let has_scene = self
+            .active()
+            .map_or(false, |d| d.scene.is_some() && !d.loading);
+        let busy = self.exporting
+            || self.export_dialog_rx.is_some()
+            || self.view_pdf_dialog_rx.is_some();
+        let mut open = self.view_pdf_open;
+        let mut scope = self.view_pdf_scope;
+        let mut paper_idx = self.view_pdf_paper.min(pdf_export::PAPERS.len() - 1);
+        let mut landscape = self.view_pdf_landscape;
+        let mut scale_auto = self.view_pdf_scale_auto;
+        let mut denom = self.view_pdf_scale_denom;
+        let window = self.view_pdf_window;
+        let mut start_pick = false;
+        let mut export_spec: Option<PdfWindowSpec> = None;
+        let mut cancel = false;
+        let mut apply_pick = false;
+
+        egui::Window::new("导出当前视图/窗口 PDF")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(560.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                        ui.strong("导出范围");
+                        ui.selectable_value(&mut scope, pdf_export::ViewPdfScope::CurrentView, "当前视图");
+                        ui.selectable_value(&mut scope, pdf_export::ViewPdfScope::Window, "窗口选择");
+                    });
+                    ui.add_space(2.0);
+                    if scope == pdf_export::ViewPdfScope::CurrentView {
+                        if let Some(b) = current_box {
+                            ui.label(format!(
+                                "当前视图范围：{} × {} 单位  [{}, {}] – [{}, {}]",
+                                pdf_export::fmt_units(b[2] - b[0]),
+                                pdf_export::fmt_units(b[3] - b[1]),
+                                pdf_export::fmt_units(b[0]),
+                                pdf_export::fmt_units(b[1]),
+                                pdf_export::fmt_units(b[2]),
+                                pdf_export::fmt_units(b[3])
+                            ));
+                        } else {
+                            ui.weak("当前视图尺寸不可用");
+                        }
+                    } else {
+                        if let Some(b) = window {
+                            let ww = (b[2] - b[0]).abs();
+                            let hh = (b[3] - b[1]).abs();
+                            ui.label(format!(
+                                "已选窗口：{} × {} 单位  [{}, {}] – [{}, {}]",
+                                pdf_export::fmt_units(ww),
+                                pdf_export::fmt_units(hh),
+                                pdf_export::fmt_units(b[0]),
+                                pdf_export::fmt_units(b[1]),
+                                pdf_export::fmt_units(b[2]),
+                                pdf_export::fmt_units(b[3])
+                            ));
+                        } else {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                "尚未选择窗口：点击下方按钮到画布上拖动框选",
+                            );
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("在画布上框选窗口").clicked() {
+                                start_pick = true;
+                            }
+                            if ui.button("使用当前视图范围").clicked() {
+                                apply_pick = true;
+                            }
+                        });
+                    }
+                    ui.separator();
+
+                    ui.strong("输出图幅与比例尺");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("图幅：");
+                        egui::ComboBox::from_id_salt("view_pdf_paper")
+                            .selected_text(format!(
+                                "{}（{:.0} × {:.0} mm）",
+                                pdf_export::PAPERS[paper_idx].name,
+                                pdf_export::PAPERS[paper_idx].short_mm,
+                                pdf_export::PAPERS[paper_idx].long_mm
+                            ))
+                            .show_ui(ui, |ui| {
+                                for (i, p) in pdf_export::PAPERS.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut paper_idx,
+                                        i,
+                                        format!(
+                                            "{}（{:.0} × {:.0} mm）",
+                                            p.name, p.short_mm, p.long_mm
+                                        ),
+                                    );
+                                }
+                            });
+                        ui.selectable_value(&mut landscape, true, "横向");
+                        ui.selectable_value(&mut landscape, false, "纵向");
+                    });
+                    let (pw, ph) = pdf_export::paper_dims_mm(paper_idx, landscape);
+                    ui.label(format!(
+                        "纸张：{} × {} mm（{}）",
+                        pw,
+                        ph,
+                        pdf_export::paper_label(paper_idx, landscape)
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("比例尺：");
+                        egui::ComboBox::from_id_salt("view_pdf_scale")
+                            .selected_text(if scale_auto {
+                                String::from("自动适配图幅")
+                            } else {
+                                pdf_export::scale_label(denom)
+                            })
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(scale_auto, "自动适配图幅（按窗口等比缩放）")
+                                    .clicked()
+                                {
+                                    scale_auto = true;
+                                    ui.close();
+                                }
+                                ui.separator();
+                                for &d in pdf_export::STANDARD_SCALES {
+                                    if ui
+                                        .selectable_label(
+                                            !scale_auto && (denom - d).abs() < 1e-6,
+                                            pdf_export::scale_label(d),
+                                        )
+                                        .clicked()
+                                    {
+                                        denom = d;
+                                        scale_auto = false;
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        if !scale_auto {
+                            ui.label("自定义 1:");
+                            ui.add(
+                                egui::DragValue::new(&mut denom)
+                                    .speed(1.0)
+                                    .range(0.01..=100000.0)
+                                    .fixed_decimals(2),
+                            );
+                        }
+                    });
+
+                    let win_box = match scope {
+                        pdf_export::ViewPdfScope::CurrentView => current_box,
+                        pdf_export::ViewPdfScope::Window => window,
+                    };
+                    let mut fit_ok = false;
+                    let mut info_opt: Option<pdf_export::FitInfo> = None;
+                    if let Some(b) = win_box {
+                        let ww = (b[2] - b[0]).abs();
+                        let hh = (b[3] - b[1]).abs();
+                        if ww > 0.0 && hh > 0.0 {
+                            let info =
+                                pdf_export::fit_info(ww, hh, pw, ph, scale_auto, denom);
+                            fit_ok = info.fits;
+                            info_opt = Some(info);
+                            if ui.button("自动匹配图幅与比例").clicked() {
+                                let (pi, ls, d) = pdf_export::recommend_fit(ww, hh);
+                                paper_idx = pi;
+                                landscape = ls;
+                                match d {
+                                    Some(d) => {
+                                        denom = d;
+                                        scale_auto = false;
+                                    }
+                                    None => {
+                                        scale_auto = true;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        ui.weak("选择窗口或当前视图后显示适配信息");
+                    }
+                    // 若刚点了自动匹配，重新计算
+                    if let Some(b) = win_box {
+                        let ww = (b[2] - b[0]).abs();
+                        let hh = (b[3] - b[1]).abs();
+                        if ww > 0.0 && hh > 0.0 {
+                            let (pw2, ph2) = pdf_export::paper_dims_mm(paper_idx, landscape);
+                            let info =
+                                pdf_export::fit_info(ww, hh, pw2, ph2, scale_auto, denom);
+                            fit_ok = info.fits;
+                            info_opt = Some(info);
+                        }
+                    }
+                    if let Some(info) = info_opt {
+                        ui.add_space(4.0);
+                        ui.label(format!(
+                            "生效比例：{}{}   出图尺寸：{:.1} × {:.1} mm / 图幅 {:.0} × {:.0} mm",
+                            pdf_export::scale_label(info.effective_denom),
+                            if scale_auto { "（自动适配）" } else { "" },
+                            info.need_w_mm,
+                            info.need_h_mm,
+                            info.paper_w_mm,
+                            info.paper_h_mm
+                        ));
+                        if info.fits {
+                            ui.colored_label(
+                                ui.visuals().widgets.active.bg_fill,
+                                "窗口可完整放入所选图幅。",
+                            );
+                        } else {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                "窗口超出图幅：请改用更大图幅、更小比例（分母更大），或点「自动匹配图幅与比例」。",
+                            );
+                        }
+                        draw_pdf_preview(ui, &info);
+                    }
+                    ui.add_space(4.0);
+                    ui.weak("比例尺按图纸单位=毫米计算；固定比例时窗口中心对齐图幅中心。");
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        let export_enabled =
+                            has_scene && !busy && fit_ok && win_box.is_some();
+                        if ui
+                            .add_enabled(
+                                export_enabled,
+                                egui::Button::new("导出 PDF…"),
+                            )
+                            .clicked()
+                        {
+                            if let (Some(b), Some(info)) = (win_box, info_opt) {
+                                let (pw, ph) =
+                                    pdf_export::paper_dims_mm(paper_idx, landscape);
+                                let desc = format!(
+                                    "{} · {}{}",
+                                    pdf_export::paper_label(paper_idx, landscape),
+                                    pdf_export::scale_label(info.effective_denom),
+                                    if scale_auto { "（自动适配）" } else { "" }
+                                );
+                                export_spec = Some(PdfWindowSpec {
+                                    window: b,
+                                    paper_mm: (pw, ph),
+                                    scale_denom: if scale_auto { None } else { Some(denom) },
+                                    desc,
+                                    view_label: match scope {
+                                        pdf_export::ViewPdfScope::CurrentView => "当前视图",
+                                        pdf_export::ViewPdfScope::Window => "窗口",
+                                    },
+                                });
+                            }
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                        if busy {
+                            ui.spinner();
+                            ui.weak("正在导出或等待保存路径…");
+                        }
+                    });
+            });
+
+        self.view_pdf_scope = scope;
+        self.view_pdf_paper = paper_idx;
+        self.view_pdf_landscape = landscape;
+        self.view_pdf_scale_auto = scale_auto;
+        self.view_pdf_scale_denom = denom;
+        self.view_pdf_window = window;
+        if apply_pick {
+            if let Some(b) = current_box {
+                self.view_pdf_window = Some(b);
+                self.view_pdf_scope = pdf_export::ViewPdfScope::Window;
+                self.view_pdf_open = true;
+            }
+        }
+        if cancel {
+            self.view_pdf_open = false;
+        } else if start_pick {
+            self.view_pdf_open = false;
+            self.view_pdf_picking = true;
+            self.view_pdf_pick_start = None;
+            if let Some(doc) = self.active_mut() {
+                doc.box_start = None;
+                doc.hand_tool = false;
+                doc.measure_kind = 0;
+                doc.measure_pts.clear();
+                doc.note_at = None;
+                doc.note_input.clear();
+                doc.pick_menu = None;
+                doc.status = String::from(
+                    "在画布上拖动框选 PDF 导出窗口（松开确定，Esc / 右键取消）",
+                );
+            }
+        } else if let Some(spec) = export_spec {
+            self.view_pdf_open = false;
+            self.start_view_pdf_export(spec, ctx);
+        } else {
+            self.view_pdf_open = open;
+        }
     }
 
     fn poll_background(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.open_dialog_rx {
             if let Ok(picked) = rx.try_recv() {
                 self.open_dialog_rx = None;
-                if let Some(p) = picked {
-                    self.start_load(p, ctx);
+                for p in picked {
+                    self.open_path(p, ctx);
                 }
             }
         }
         if let Some(rx) = &self.export_dialog_rx {
-            if let Ok((fmt, sheets, out)) = rx.try_recv() {
+            if let Ok(pick) = rx.try_recv() {
                 self.export_dialog_rx = None;
-                if let (Some(out), Some(file)) = (out, self.file.clone()) {
-                    self.begin_export(file, out, fmt, sheets, ctx);
+                if let Some(out) = pick.out {
+                    self.begin_export(
+                        pick.tab_id,
+                        pick.file,
+                        out,
+                        pick.fmt,
+                        pick.sheets,
+                        pick.layout,
+                        None,
+                        ctx,
+                    );
+                }
+            }
+        }
+        if let Some(rx) = &self.view_pdf_dialog_rx {
+            if let Ok(pick) = rx.try_recv() {
+                self.view_pdf_dialog_rx = None;
+                if let Some(out) = pick.out {
+                    self.begin_export(
+                        pick.tab_id,
+                        pick.file,
+                        out,
+                        "pdf",
+                        false,
+                        pick.layout,
+                        Some(pick.spec),
+                        ctx,
+                    );
                 }
             }
         }
         if let Some(rx) = &self.view_png_dialog_rx {
-            if let Ok(picked) = rx.try_recv() {
+            if let Ok(pick) = rx.try_recv() {
                 self.view_png_dialog_rx = None;
-                if let Some(path) = picked {
-                    self.status = format!("正在导出当前视图 {}…", path.display());
+                if let Some(path) = pick.out {
+                    let tab_id = pick.tab_id;
+                    if let Some(i) = self.tab_index_by_id(tab_id) {
+                        self.tabs[i].status = format!("正在导出当前视图 {}…", path.display());
+                    }
                     self.rt.log(&format!("导出当前视图 PNG {}", path.display()));
                     let (tx, rx) = channel();
                     self.view_png_save_rx = Some(rx);
@@ -511,103 +1318,157 @@ impl CadviewApp {
                                 .ok_or_else(|| "截屏像素尺寸无效".to_string())?;
                             img.save(&path).map_err(|e| format!("保存 PNG 失败：{e}"))
                         })();
-                        let _ = tx.send(res.map(|_| path));
+                        let _ = tx.send((tab_id, res.map(|_| path)));
                         ctx_done.request_repaint();
                     });
                 }
             }
         }
         if let Some(rx) = &self.view_png_save_rx {
-            if let Ok(res) = rx.try_recv() {
+            if let Ok((tab_id, res)) = rx.try_recv() {
                 self.view_png_save_rx = None;
+                let i = self.tab_index_by_id(tab_id);
                 match res {
                     Ok(path) => {
-                        self.error = None;
-                        self.status = format!("已导出当前视图 {}", path.display());
+                        if let Some(i) = i {
+                            self.tabs[i].error = None;
+                            self.tabs[i].status = format!("已导出当前视图 {}", path.display());
+                        }
                         self.rt.log(&format!("当前视图导出成功 {}", path.display()));
                     }
                     Err(e) => {
-                        self.status = String::from("导出失败");
+                        if let Some(i) = i {
+                            self.tabs[i].status = String::from("导出失败");
+                            self.tabs[i].error = Some(e.clone());
+                        }
                         self.rt.log(&format!("当前视图导出失败：{e}"));
-                        self.error = Some(e);
                     }
                 }
             }
         }
-        if let Some(rx) = &self.load_rx {
-            if let Ok(msg) = rx.try_recv() {
-                self.load_rx = None;
-                self.loading = false;
-                match msg.res {
-                    Ok((scene, flat, main_sheet)) => {
-                        let n = scene.entities.len();
-                        let truncated = flat.truncated;
-                        let bad_inserts = flat.bad_inserts;
-                        let deduped_inserts = flat.deduped_inserts;
-                        let limited = flat.limited;
-                        let lazy_mode = flat.lazy.is_some();
-                        let flat_polys = flat.polylines.len();
-                        let flat_texts = flat.texts.len();
-                        let loaded_path = msg.path.clone();
-                        self.layers_visible = {
-                            let mut v: Vec<bool> =
-                                scene.layers.iter().map(|l| !l.frozen).collect();
-                            if v.is_empty() {
-                                v.push(true);
-                            }
-                            v
-                        };
-                        self.flat = Some(flat);
-                        self.scene = Some(scene);
-                        self.frame_cache = None;
-                        self.file = Some(msg.path);
-                        self.pending_fit_bbox = main_sheet;
-                        self.needs_fit = true;
-                        self.measure_pts.clear();
-                        self.search_query.clear();
-                        self.search_hits.clear();
-                        self.search_hit_set.clear();
-                        self.search_current = 0;
-                        self.error = None;
-                        self.recent = self.rt.add_recent(&loaded_path);
-                        if let Some(name) = loaded_path.file_name() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-                                "{APP_NAME} — {}",
-                                name.to_string_lossy()
-                            )));
+
+        // 加载结果按 tab_id 回填：切换到别的标签也不丢正在解析的结果。
+        let mut done_loads: Vec<(usize, LoadResult)> = Vec::new();
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let Some(rx) = &tab.load_rx else { continue };
+            match rx.try_recv() {
+                Ok(msg) => done_loads.push((i, msg)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    let msg = LoadResult {
+                        path: tab.file.clone().unwrap_or_default(),
+                        res: Err("加载线程意外结束".to_string()),
+                    };
+                    done_loads.push((i, msg));
+                }
+            }
+        }
+        for (i, msg) in done_loads {
+            let tab = &mut self.tabs[i];
+            tab.load_rx = None;
+            tab.loading = false;
+            match msg.res {
+                Ok((scene, mut flat, mut main_sheet)) => {
+                    let mut initial_layout: Option<usize> = None;
+                    let mut model_flat: Option<flatten::FlatScene> = None;
+                    // 模型空间没有可绘制内容但图纸空间有布局：默认直接打开第一个布局。
+                    if !flatten::flat_has_geometry(&flat) && !scene.layouts.is_empty() {
+                        model_flat = Some(flat);
+                        flat = flatten::flatten_layout(&scene, 0);
+                        main_sheet = flatten::flat_bounds(&flat);
+                        initial_layout = Some(0);
+                    }
+                    let layout_count = scene.layouts.len();
+                    let n = scene.entities.len();
+                    let truncated = flat.truncated;
+                    let bad_inserts = flat.bad_inserts;
+                    let deduped_inserts = flat.deduped_inserts;
+                    let limited = flat.limited;
+                    let lazy_mode = flat.lazy.is_some();
+                    let flat_polys = flat.polylines.len();
+                    let flat_texts = flat.texts.len();
+                    let loaded_path = msg.path.clone();
+                    tab.layers_visible = {
+                        let mut v: Vec<bool> =
+                            scene
+                                .layers
+                                .iter()
+                                .map(|l| !l.frozen && !l.off)
+                                .collect();
+                        if v.is_empty() {
+                            v.push(true);
                         }
-                        self.status = if limited {
-                            format!("已加载 {n} 个实体（超大图纸已限制部分图元显示，放大查看细节）")
-                        } else if lazy_mode {
-                            format!("已加载 {n} 个实体（块实例按需展开）")
-                        } else if truncated > 0 {
-                            format!("已加载 {n} 个实体（{truncated} 个嵌套块引用超过深度已截断）")
-                        } else if bad_inserts > 0 {
-                            format!("已加载 {n} 个实体（{bad_inserts} 个块引用句柄无效已跳过）")
-                        } else {
-                            format!("已加载 {n} 个实体")
-                        };
-                        if truncated > 0 || bad_inserts > 0 || limited {
-                            self.rt.log(&format!(
-                                "展平提示：截断块引用 {truncated}，无效块句柄 {bad_inserts}，触发展平上限 {limited}"
-                            ));
+                        v
+                    };
+                    tab.layout = initial_layout;
+                    tab.flat = Some(flat);
+                    tab.model_flat = model_flat;
+                    let layer_n = scene.layers.len();
+                    tab.layers_color_override = vec![None; layer_n];
+                    tab.gray_mode = false;
+                    tab.selected = None;
+                    tab.pick_menu = None;
+                    tab.annotations.clear();
+                    tab.measure_text.clear();
+                    tab.note_at = None;
+                    tab.note_input.clear();
+                    tab.scene = Some(scene);
+                    tab.frame_cache = None;
+                    tab.poly_tile_cache.clear();
+                    tab.text_tile_cache.clear();
+                    tab.tile_scale = 0;
+                    tab.tile_layers = 0;
+                    tab.file = Some(msg.path);
+                    tab.pending_fit_bbox = main_sheet;
+                    tab.needs_fit = true;
+                    tab.measure_pts.clear();
+                    tab.search_query.clear();
+                    tab.search_hits.clear();
+                    tab.search_hit_set.clear();
+                    tab.search_current = 0;
+                    tab.error = None;
+                    let mut st = if limited {
+                        format!("已加载 {n} 个实体（超大图纸已限制部分图元显示，放大查看细节）")
+                    } else if lazy_mode {
+                        format!("已加载 {n} 个实体（块实例按需展开）")
+                    } else if truncated > 0 {
+                        format!("已加载 {n} 个实体（{truncated} 个嵌套块引用超过深度已截断）")
+                    } else if bad_inserts > 0 {
+                        format!("已加载 {n} 个实体（{bad_inserts} 个块引用句柄无效已跳过）")
+                    } else {
+                        format!("已加载 {n} 个实体")
+                    };
+                    if layout_count > 0 {
+                        st.push_str(&format!(" · {layout_count} 个布局"));
+                    }
+                    if let Some(li) = initial_layout {
+                        if let Some(name) = tab.scene.as_ref().and_then(|s| s.layouts.get(li)).map(|l| l.name.clone()) {
+                            st.push_str(&format!("（默认显示布局「{name}」）"));
                         }
+                    }
+                    tab.status = st;
+                    if truncated > 0 || bad_inserts > 0 || limited {
                         self.rt.log(&format!(
-                            "解析成功 {} 实体={} 文本={} 展平折线={} 展平文字={} 跳过重复块={} 惰性块={}",
-                            loaded_path.display(),
-                            n,
-                            self.scene.as_ref().map(|s| s.stats.texts).unwrap_or(0),
-                            flat_polys,
-                            flat_texts,
-                            deduped_inserts,
-                            lazy_mode
+                            "展平提示：截断块引用 {truncated}，无效块句柄 {bad_inserts}，触发展平上限 {limited}"
                         ));
                     }
-                    Err(e) => {
-                        self.rt.log(&format!("解析失败 {}: {e}", msg.path.display()));
-                        self.error = Some(e);
-                        self.status = String::from("加载失败");
-                    }
+                    let stats_texts = tab.scene.as_ref().map(|s| s.stats.texts).unwrap_or(0);
+                    self.rt.log(&format!(
+                        "解析成功 {} 实体={} 文本={} 展平折线={} 展平文字={} 跳过重复块={} 惰性块={}",
+                        loaded_path.display(),
+                        n,
+                        stats_texts,
+                        flat_polys,
+                        flat_texts,
+                        deduped_inserts,
+                        lazy_mode
+                    ));
+                    self.recent = self.rt.add_recent(&loaded_path);
+                }
+                Err(e) => {
+                    self.rt.log(&format!("解析失败 {}: {e}", msg.path.display()));
+                    self.tabs[i].error = Some(e);
+                    self.tabs[i].status = String::from("加载失败");
                 }
             }
         }
@@ -615,86 +1476,93 @@ impl CadviewApp {
             if let Ok(msg) = rx.try_recv() {
                 self.export_rx = None;
                 self.exporting = false;
+                let i = self.tab_index_by_id(msg.tab_id);
                 match msg.res {
                     Ok(()) => {
-                        self.error = None;
-                        self.status = format!("已导出 {}", msg.path.display());
+                        if let Some(i) = i {
+                            self.tabs[i].error = None;
+                            self.tabs[i].status = format!("已导出 {}", msg.path.display());
+                        }
                         self.rt.log(&format!("导出成功 {}", msg.path.display()));
                     }
                     Err(e) => {
+                        if let Some(i) = i {
+                            self.tabs[i].status = String::from("导出失败");
+                            self.tabs[i].error = Some(e.clone());
+                        }
                         self.rt.log(&format!("导出失败 {}: {e}", msg.path.display()));
-                        self.error = Some(e);
-                        self.status = String::from("导出失败");
                     }
                 }
             }
         }
+        let _ = ctx;
     }
 
     fn run_search(&mut self) {
         // 搜索索引改扫展平后的全部文字：块内文字与块属性（ATTRIB）也能搜到。
-        let hits = match &self.flat {
+        let Some(doc) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        let hits = match &doc.flat {
             Some(flat) => cv_search::search_iter(
                 flat.texts.iter().map(|ft| &ft.text),
-                &self.search_query,
+                &doc.search_query,
             ),
             None => Vec::new(),
         };
-        self.search_hit_set.clear();
+        doc.search_hit_set.clear();
         for h in &hits {
-            self.search_hit_set.insert(h.text_index);
+            doc.search_hit_set.insert(h.text_index);
         }
-        self.search_hits = hits;
-        self.search_current = 0;
-        let idx = self.search_hits.first().map(|h| h.text_index);
+        doc.search_hits = hits;
+        doc.search_current = 0;
+        let idx = doc.search_hits.first().map(|h| h.text_index);
         let target = idx.and_then(|i| {
-            self.flat
+            doc.flat
                 .as_ref()
                 .and_then(|f| f.texts.get(i))
                 .map(|ft| ft.text.clone())
         });
         if let Some(t) = target {
-            self.focus_on_text(&t);
-        }
-    }
-
-    /// 把视图对准某条文字：必要时放大到文字可读（高度约 16px）。
-    fn focus_on_text(&mut self, t: &cv_core::Text) {
-        self.view.center = t.at;
-        if t.height > 0.0 {
-            let min_scale = (16.0 / t.height).min(1e6);
-            if self.view.scale < min_scale {
-                self.view.scale = min_scale;
-            }
+            focus_on_text(&mut doc.view, &t);
         }
     }
 
     fn jump_search(&mut self, delta: isize) {
-        if self.search_hits.is_empty() {
+        let Some(doc) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        if doc.search_hits.is_empty() {
             return;
         }
-        let n = self.search_hits.len();
-        let cur = self.search_current as isize;
+        let n = doc.search_hits.len();
+        let cur = doc.search_current as isize;
         let next = ((cur + delta) % n as isize + n as isize) % n as isize;
-        self.search_current = next as usize;
-        let hit_index = self.search_hits[self.search_current].text_index;
-        let target = self
+        doc.search_current = next as usize;
+        let hit_index = doc.search_hits[doc.search_current].text_index;
+        let target = doc
             .flat
             .as_ref()
             .and_then(|f| f.texts.get(hit_index))
             .map(|ft| ft.text.clone());
         if let Some(t) = target {
-            self.focus_on_text(&t);
+            focus_on_text(&mut doc.view, &t);
         }
     }
 
-    /// 自绘标题栏（与 kurisuPDF 一致）：图标 + 应用名 + 拖拽 + 最小化/最大化/关闭。
+    /// 自绘标题栏（与 kurisuPDF 一致）：图标 + 应用名 + 当前标签标题 + 拖拽 + 最小化/最大化/关闭。
     fn title_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.icon_tex.is_none() {
             self.icon_tex = load_icon_texture(ctx);
         }
         let icon_tex = self.icon_tex.clone();
         let h = 30.0;
+        let title = match self.active() {
+            Some(t) if t.file.is_some() => format!("{}  —  {}", APP_NAME, t.title()),
+            Some(t) if t.loading => format!("{}  —  {}", APP_NAME, t.title()),
+            _ => APP_NAME.to_string(),
+        };
+        let mut toggle_fullscreen = false;
         egui::Panel::top("titlebar")
             .frame(
                 egui::Frame::new()
@@ -724,16 +1592,6 @@ impl CadviewApp {
                 } else {
                     icons::paint(ui.painter(), icon_rect, "file", accent);
                 }
-                let title = match &self.file {
-                    Some(f) => format!(
-                        "{}  —  {}",
-                        APP_NAME,
-                        f.file_name()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or_default()
-                    ),
-                    None => APP_NAME.to_string(),
-                };
                 ui.painter().text(
                     egui::pos2(bar.left() + 26.0, bar.top() + h * 0.5),
                     egui::Align2::LEFT_CENTER,
@@ -755,9 +1613,39 @@ impl CadviewApp {
                 } else if resp.drag_started() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
+                // 标题栏右键：Windows 风格窗口菜单（还原/最大化/最小化/全屏/关闭）
+                let maxed_now = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                resp.context_menu(|ui| {
+                    ui.set_min_width(150.0);
+                    if icons::menu_item(
+                        ui,
+                        "window_max",
+                        if maxed_now { "还原" } else { "最大化" },
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed_now));
+                        ui.close();
+                    }
+                    if icons::menu_item(ui, "minus", "最小化", false, true).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        ui.close();
+                    }
+                    if icons::menu_item(ui, "fit_page", "切换全屏  F11", false, true).clicked() {
+                        toggle_fullscreen = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                    if icons::menu_item(ui, "close", "关闭窗口", false, true).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        ui.close();
+                    }
+                });
 
                 let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                for (i, (name, _tip)) in [
+                for (i, (name, tip)) in [
                     ("minus", "最小化"),
                     ("window_max", if maxed { "还原" } else { "最大化" }),
                     ("close", "关闭"),
@@ -770,7 +1658,9 @@ impl CadviewApp {
                         egui::vec2(btn_w, h),
                     );
                     let id = ui.scope_id().with(("winbtn", i));
-                    let resp = ui.interact(r, id, egui::Sense::click());
+                    let resp = ui
+                        .interact(r, id, egui::Sense::click())
+                        .on_hover_text(tip);
                     let hovered = resp.hovered();
                     if hovered {
                         let fill = if i == 2 {
@@ -789,18 +1679,25 @@ impl CadviewApp {
                     } else {
                         ui.visuals().text_color()
                     };
-                    icons::paint(ui.painter(), r.shrink(10.0), name, color);
+                    // 固定 16×16 图标区域，避免按钮较窄时单线的最小化图标被缩成不足 1px 而看不见
+                    let icon_rect = egui::Rect::from_center_size(
+                        r.center(),
+                        egui::vec2(16.0, 16.0),
+                    );
+                    icons::paint(ui.painter(), icon_rect, name, color);
                     if resp.clicked() {
                         match i {
                             0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-                            1 => {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed))
-                            }
+                            1 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed)),
                             _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                         }
                     }
                 }
             });
+        if toggle_fullscreen {
+            self.fullscreen = !self.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
     }
 }
 
@@ -820,7 +1717,7 @@ fn load_scene(path: &Path) -> Result<(Scene, flatten::FlatScene, Option<[f64; 4]
     // 读完即删临时场景文件（图纸文字不留在临时目录）。
     let _ = std::fs::remove_file(&out);
     let _ = std::fs::remove_dir(&tmp);
-    if scene.stats.serialized == 0 && scene.entities.is_empty() {
+    if scene.stats.serialized == 0 && scene.entities.is_empty() && scene.layouts.is_empty() {
         return Err(if scene.stats.skipped > 0 {
             format!(
                 "这张图纸没有可显示的实体（{} 个实体类型暂不支持）",
@@ -862,6 +1759,65 @@ fn adapt_color(rgb: [u8; 3], dark: bool) -> Color32 {
     }
 }
 
+/// PDF 图幅/窗口适配的小预览：纸面矩形 + 窗口出图尺寸矩形（超出标红）。
+fn draw_pdf_preview(ui: &mut egui::Ui, info: &pdf_export::FitInfo) {
+    let avail_w = ui.available_width().clamp(260.0, 480.0);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(avail_w, 132.0),
+        egui::Sense::hover(),
+    );
+    let painter = ui.painter_at(rect);
+    let visuals = ui.visuals();
+    let max_w = (avail_w - 20.0).max(80.0);
+    let max_h = 108.0;
+    let pw = info.paper_w_mm as f32;
+    let ph = info.paper_h_mm as f32;
+    let s = (max_w / pw).min(max_h / ph);
+    let page_w = pw * s;
+    let page_h = ph * s;
+    let page = Rect::from_center_size(rect.center(), egui::vec2(page_w, page_h));
+    painter.rect_filled(page, 1.0, Color32::WHITE);
+    painter.rect_stroke(
+        page,
+        1.0,
+        Stroke::new(1.2, visuals.widgets.noninteractive.fg_stroke.color),
+        egui::StrokeKind::Middle,
+    );
+    let cw = (info.need_w_mm as f32).max(0.0) * s;
+    let ch = (info.need_h_mm as f32).max(0.0) * s;
+    let content = Rect::from_center_size(page.center(), egui::vec2(cw, ch));
+    let col = if info.fits {
+        markup::SELECTION_COLOR
+    } else {
+        Color32::from_rgb(220, 40, 40)
+    };
+    let clipped = painter.with_clip_rect(page);
+    clipped.rect_filled(
+        content,
+        0.0,
+        Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 50),
+    );
+    clipped.rect_stroke(
+        content,
+        0.0,
+        Stroke::new(1.6, col),
+        egui::StrokeKind::Middle,
+    );
+    painter.rect_stroke(
+        page,
+        1.0,
+        Stroke::new(1.2, visuals.widgets.noninteractive.fg_stroke.color),
+        egui::StrokeKind::Middle,
+    );
+    painter.text(
+        Pos2::new(page.left() + 4.0, page.top() + 3.0),
+        egui::Align2::LEFT_TOP,
+        format!("{} × {} mm", pdf_export::fmt_units(pw as f64), pdf_export::fmt_units(ph as f64)),
+        FontId::proportional(10.5),
+        Color32::from_rgb(80, 70, 62),
+    );
+}
+
 fn vsep(ui: &mut egui::Ui) {
     ui.add_space(2.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 18.0), egui::Sense::hover());
@@ -873,9 +1829,8 @@ fn vsep(ui: &mut egui::Ui) {
 impl eframe::App for CadviewApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if !self.title_sent {
-            self.title_sent = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(APP_NAME.to_owned()));
+        if let Some(f) = ctx.input(|i| i.viewport().fullscreen) {
+            self.fullscreen = f;
         }
         if !self.frame_ready {
             self.frame_ready = true;
@@ -917,12 +1872,12 @@ impl eframe::App for CadviewApp {
                 }
             }
             for p in incoming {
-                self.start_load(PathBuf::from(p), &ctx);
+                self.open_path(PathBuf::from(p), &ctx);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
         }
 
-        // 拖放打开
+        // 拖放打开：支持一次拖入多个文件，各自一个标签页。
         let mut dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -931,72 +1886,151 @@ impl eframe::App for CadviewApp {
                 .collect()
         });
         dropped.extend(titlebar::take_dropped_files());
-        if let Some(p) = dropped.into_iter().next() {
-            self.start_load(p, &ctx);
+        for p in dropped {
+            self.open_path(p, &ctx);
         }
 
         // 快捷键
         let typing = ctx.egui_wants_keyboard_input();
         if !typing {
+            let mut key_cmds: Vec<Cmd> = Vec::new();
+            let mut close_help_on_esc = false;
+            let mut cancel_window_pick = false;
+            let mut close_view_pdf_on_esc = false;
             ctx.input(|i| {
-                if i.key_pressed(egui::Key::F) || i.key_pressed(egui::Key::Home) {
-                    self.pending_fit_bbox = None;
-                    self.needs_fit = true;
+                let cmd_mod = i.modifiers.command;
+                let shift = i.modifiers.shift;
+                if cmd_mod && i.key_pressed(egui::Key::O) {
+                    key_cmds.push(Cmd::Open);
                 }
-                if i.key_pressed(egui::Key::H) {
-                    self.hand_tool = !self.hand_tool;
-                    if self.hand_tool {
-                        self.measure_kind = 0;
-                        self.measure_pts.clear();
+                if cmd_mod && i.key_pressed(egui::Key::W) {
+                    key_cmds.push(Cmd::CloseTab);
+                }
+                if cmd_mod && i.key_pressed(egui::Key::N) {
+                    key_cmds.push(Cmd::NewTab);
+                }
+                if cmd_mod && i.key_pressed(egui::Key::Q) {
+                    key_cmds.push(Cmd::Quit);
+                }
+                if cmd_mod && i.key_pressed(egui::Key::Tab) {
+                    key_cmds.push(if shift { Cmd::PrevTab } else { Cmd::NextTab });
+                }
+                if cmd_mod && i.key_pressed(egui::Key::F) {
+                    key_cmds.push(Cmd::FocusSearch);
+                }
+                if i.key_pressed(egui::Key::F1) {
+                    key_cmds.push(Cmd::About);
+                }
+                if i.key_pressed(egui::Key::F3) {
+                    key_cmds.push(if shift { Cmd::PrevHit } else { Cmd::NextHit });
+                }
+                if i.key_pressed(egui::Key::F5) {
+                    key_cmds.push(Cmd::Reload);
+                }
+                if i.key_pressed(egui::Key::F11) {
+                    key_cmds.push(Cmd::Fullscreen);
+                }
+                if !cmd_mod && (i.key_pressed(egui::Key::F) || i.key_pressed(egui::Key::Home)) {
+                    key_cmds.push(Cmd::Fit);
+                }
+                if !cmd_mod && i.key_pressed(egui::Key::H) {
+                    key_cmds.push(Cmd::HandTool);
+                }
+                if !cmd_mod && i.key_pressed(egui::Key::M) {
+                    key_cmds.push(Cmd::MeasureDistance);
+                }
+                if !cmd_mod && i.key_pressed(egui::Key::A) {
+                    key_cmds.push(Cmd::MeasureArea);
+                }
+                if !cmd_mod && i.key_pressed(egui::Key::G) {
+                    key_cmds.push(Cmd::MeasureAngle);
+                }
+                if !cmd_mod && i.key_pressed(egui::Key::R) {
+                    key_cmds.push(Cmd::MeasureRadius);
+                }
+                if !cmd_mod && i.key_pressed(egui::Key::L) {
+                    key_cmds.push(Cmd::MeasurePolyline);
+                }
+                if !cmd_mod && i.key_pressed(egui::Key::T) {
+                    key_cmds.push(Cmd::TextNote);
+                }
+                if i.key_pressed(egui::Key::Escape) {
+                    if self.view_pdf_picking {
+                        cancel_window_pick = true;
+                    } else if self.about_open {
+                        close_help_on_esc = true;
+                    } else if self.view_pdf_open {
+                        close_view_pdf_on_esc = true;
+                    } else {
+                        key_cmds.push(Cmd::CancelTool);
                     }
                 }
-                if i.key_pressed(egui::Key::Escape) {
-                    self.hand_tool = false;
+                if (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals))
+                    && !i.modifiers.alt
+                {
+                    key_cmds.push(Cmd::ZoomIn);
                 }
-                // 方向键平移（每次约 80 像素）
-                let step = 80.0 / self.view.scale;
-                if i.key_pressed(egui::Key::ArrowLeft) {
-                    self.view.center[0] -= step;
-                }
-                if i.key_pressed(egui::Key::ArrowRight) {
-                    self.view.center[0] += step;
-                }
-                if i.key_pressed(egui::Key::ArrowUp) {
-                    self.view.center[1] += step;
-                }
-                if i.key_pressed(egui::Key::ArrowDown) {
-                    self.view.center[1] -= step;
-                }
-                if i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals) {
-                    self.view.zoom_at(1.25, [0.0, 0.0]);
-                }
-                if i.key_pressed(egui::Key::Minus) {
-                    self.view.zoom_at(0.8, [0.0, 0.0]);
-                }
-                if i.key_pressed(egui::Key::M) {
-                    self.measure_kind = if self.measure_kind == 1 { 0 } else { 1 };
-                    self.measure_pts.clear();
-                }
-                if i.key_pressed(egui::Key::Escape) {
-                    self.measure_pts.clear();
-                    self.measure_kind = 0;
-                }
-                if i.modifiers.command && i.key_pressed(egui::Key::O) {
-                    self.start_open_dialog(&ctx);
-                }
-                if i.modifiers.command && i.key_pressed(egui::Key::F) {
-                    self.focus_search = true;
+                if i.key_pressed(egui::Key::Minus) && !i.modifiers.alt {
+                    key_cmds.push(Cmd::ZoomOut);
                 }
             });
+            // 方向键平移（每次约 80 像素）
+            let (left, right, up, down) = ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowLeft),
+                    i.key_pressed(egui::Key::ArrowRight),
+                    i.key_pressed(egui::Key::ArrowUp),
+                    i.key_pressed(egui::Key::ArrowDown),
+                )
+            });
+            if left || right || up || down {
+                if let Some(doc) = self.active_mut() {
+                    let step = 80.0 / doc.view.scale.max(1e-12);
+                    if left {
+                        doc.view.center[0] -= step;
+                    }
+                    if right {
+                        doc.view.center[0] += step;
+                    }
+                    if up {
+                        doc.view.center[1] += step;
+                    }
+                    if down {
+                        doc.view.center[1] -= step;
+                    }
+                    doc.last_interaction = std::time::Instant::now();
+                }
+            }
+            if close_help_on_esc {
+                self.about_open = false;
+            }
+            if cancel_window_pick {
+                self.view_pdf_picking = false;
+                self.view_pdf_pick_start = None;
+                self.view_pdf_open = true;
+                if let Some(doc) = self.active_mut() {
+                    doc.status = String::from("已取消 PDF 导出窗口框选");
+                }
+            }
+            if close_view_pdf_on_esc {
+                self.view_pdf_open = false;
+            }
+            for c in key_cmds {
+                self.run_cmd(c, &ctx);
+            }
         }
+
+        self.sync_title(&ctx);
 
         // ===== 自绘标题栏 =====
         self.title_bar(ui, &ctx);
 
-        // ===== 工具栏（图标组，与 kurisuPDF 同风格） =====
-        let has_scene = self.scene.is_some();
-        let can_export =
-            has_scene && !self.exporting && self.export_dialog_rx.is_none() && !self.loading;
+        // ===== 工具栏（菜单 + 图标组，与 kurisuPDF 同风格） =====
+        let mut pending_cmd: Option<Cmd> = None;
+        let st = self.menu_state();
+        let active_idx = self.active_tab;
+        let mut search_changed = false;
+        let focus_req = std::mem::take(&mut self.focus_search);
         egui::Panel::top("toolbar")
             .frame(
                 egui::Frame::new()
@@ -1007,15 +2041,44 @@ impl eframe::App for CadviewApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
 
+                    if let Some(Some(c)) = icons::menu_button(ui, "file", "文件", ICON_BTN, |ui| {
+                        commands::file_menu_ui(ui, &st)
+                    }) {
+                        pending_cmd = Some(c);
+                    }
+                    if let Some(Some(c)) = icons::menu_button(ui, "eye", "视图", ICON_BTN, |ui| {
+                        commands::view_menu_ui(ui, &st)
+                    }) {
+                        pending_cmd = Some(c);
+                    }
+                    if let Some(Some(c)) =
+                        icons::menu_button(ui, "settings", "工具", ICON_BTN, |ui| {
+                            commands::tools_menu_ui(ui, &st)
+                        })
+                    {
+                        pending_cmd = Some(c);
+                    }
+                    if let Some(Some(c)) = icons::menu_button(ui, "export", "导出", ICON_BTN, |ui| {
+                        commands::export_menu_ui(ui, &st)
+                    }) {
+                        pending_cmd = Some(c);
+                    }
+                    if let Some(Some(c)) = icons::menu_button(ui, "help", "帮助", ICON_BTN, |ui| {
+                        commands::help_menu_ui(ui, &st)
+                    }) {
+                        pending_cmd = Some(c);
+                    }
+                    vsep(ui);
+
                     if icons::button(ui, "open", "打开 DWG/DXF  (Ctrl+O)", true, false, ICON_BTN)
                         .clicked()
                     {
-                        self.start_open_dialog(&ctx);
+                        pending_cmd = Some(Cmd::Open);
                     }
                     if !self.recent.is_empty() {
                         let recent = self.recent.clone();
                         let mut picked: Option<PathBuf> = None;
-                        ui.menu_button("最近", |ui| {
+                        icons::menu_button(ui, "clock", "最近打开", ICON_BTN, |ui| {
                             for p in &recent {
                                 let name = std::path::Path::new(p)
                                     .file_name()
@@ -1028,21 +2091,44 @@ impl eframe::App for CadviewApp {
                             }
                         });
                         if let Some(p) = picked {
-                            self.start_load(p, &ctx);
+                            self.open_path(p, &ctx);
                         }
                     }
                     if icons::button(
                         ui,
                         "fit_page",
                         "适应窗口  (F / 双击画布)",
-                        has_scene,
+                        st.has_scene,
                         false,
                         ICON_BTN,
                     )
                     .clicked()
                     {
-                        self.pending_fit_bbox = None;
-                        self.needs_fit = true;
+                        pending_cmd = Some(Cmd::Fit);
+                    }
+                    if icons::button(
+                        ui,
+                        "zoom_in",
+                        "放大  (Ctrl+= 或 +)",
+                        st.has_scene,
+                        false,
+                        ICON_BTN,
+                    )
+                    .clicked()
+                    {
+                        pending_cmd = Some(Cmd::ZoomIn);
+                    }
+                    if icons::button(
+                        ui,
+                        "zoom_out",
+                        "缩小  (Ctrl+- 或 -)",
+                        st.has_scene,
+                        false,
+                        ICON_BTN,
+                    )
+                    .clicked()
+                    {
+                        pending_cmd = Some(Cmd::ZoomOut);
                     }
                     vsep(ui);
 
@@ -1056,37 +2142,31 @@ impl eframe::App for CadviewApp {
                     )
                     .clicked()
                     {
-                        self.show_layers = !self.show_layers;
-                        self.save_cfg();
+                        pending_cmd = Some(Cmd::ToggleLayers);
                     }
                     if icons::button(ui, "list", "信息面板", true, self.show_info, ICON_BTN)
                         .clicked()
                     {
-                        self.show_info = !self.show_info;
-                        self.save_cfg();
+                        pending_cmd = Some(Cmd::ToggleInfo);
                     }
                     vsep(ui);
 
-                    let hand_tip = if self.hand_tool {
-                        "手型平移（已开启，按 H 关闭）"
+                    let hand_tip = if st.hand_tool {
+                        "手型平移（已开启：左键拖动平移视图；按 H 或 Esc 关闭）"
                     } else {
-                        "手型平移（按 H 开启，Esc 关闭）"
+                        "手型平移（按 H 开启：左键拖动平移视图，不触发框选缩放）"
                     };
                     if icons::button(
                         ui,
                         "mode_hand",
                         hand_tip,
-                        self.scene.is_some(),
-                        self.hand_tool,
+                        st.has_scene,
+                        st.hand_tool,
                         ICON_BTN,
                     )
                     .clicked()
                     {
-                        self.hand_tool = !self.hand_tool;
-                        if self.hand_tool {
-                            self.measure_kind = 0;
-                            self.measure_pts.clear();
-                        }
+                        pending_cmd = Some(Cmd::HandTool);
                     }
                     vsep(ui);
 
@@ -1094,27 +2174,85 @@ impl eframe::App for CadviewApp {
                         ui,
                         "measure_len",
                         "测量两点距离  (M)",
-                        has_scene,
-                        self.measure_kind == 1,
+                        st.has_scene,
+                        st.measure_kind == 1,
                         ICON_BTN,
                     )
                     .clicked()
                     {
-                        self.measure_kind = if self.measure_kind == 1 { 0 } else { 1 };
-                        self.measure_pts.clear();
+                        pending_cmd = Some(Cmd::MeasureDistance);
                     }
                     if icons::button(
                         ui,
                         "measure_area",
-                        "面积/周长测量：逐点点击，围成多边形；右键退一点，Esc 退出",
-                        has_scene,
-                        self.measure_kind == 2,
+                        "面积/周长测量：逐点点击，围成多边形；双击完成；右键退一点，Esc 退出  (A)",
+                        st.has_scene,
+                        st.measure_kind == 2,
                         ICON_BTN,
                     )
                     .clicked()
                     {
-                        self.measure_kind = if self.measure_kind == 2 { 0 } else { 2 };
-                        self.measure_pts.clear();
+                        pending_cmd = Some(Cmd::MeasureArea);
+                    }
+                    if icons::button(
+                        ui,
+                        "polyline",
+                        "连续长度（折线）：逐点点击，双击完成；右键退一点  (L)",
+                        st.has_scene,
+                        st.measure_kind == 5,
+                        ICON_BTN,
+                    )
+                    .clicked()
+                    {
+                        pending_cmd = Some(Cmd::MeasurePolyline);
+                    }
+                    if icons::button(
+                        ui,
+                        "angle",
+                        "三点角度测量：依次点两边与顶点（中间点为顶点）  (G)",
+                        st.has_scene,
+                        st.measure_kind == 3,
+                        ICON_BTN,
+                    )
+                    .clicked()
+                    {
+                        pending_cmd = Some(Cmd::MeasureAngle);
+                    }
+                    if icons::button(
+                        ui,
+                        "radius",
+                        "三点定圆测半径/直径/周长/面积  (R)",
+                        st.has_scene,
+                        st.measure_kind == 4,
+                        ICON_BTN,
+                    )
+                    .clicked()
+                    {
+                        pending_cmd = Some(Cmd::MeasureRadius);
+                    }
+                    if icons::button(
+                        ui,
+                        "text",
+                        "添加文字标注  (T)",
+                        st.has_scene,
+                        st.measure_kind == 6,
+                        ICON_BTN,
+                    )
+                    .clicked()
+                    {
+                        pending_cmd = Some(Cmd::TextNote);
+                    }
+                    if icons::button(
+                        ui,
+                        "clear",
+                        "清除全部测量与文字标注",
+                        st.has_annotations,
+                        false,
+                        ICON_BTN,
+                    )
+                    .clicked()
+                    {
+                        pending_cmd = Some(Cmd::ClearAnnotations);
                     }
                     vsep(ui);
 
@@ -1128,51 +2266,50 @@ impl eframe::App for CadviewApp {
                         ui.visuals().text_color(),
                     );
                     ui.add_space(20.0);
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.search_query)
-                            .desired_width(130.0)
-                            .font(FontId::proportional(13.0))
-                            .hint_text("查找文字 (Ctrl+F)"),
-                    );
-                    if self.focus_search {
-                        resp.request_focus();
-                        self.focus_search = false;
-                    }
-                    if resp.changed() {
-                        self.run_search();
+                    if let Some(doc) = self.tabs.get_mut(active_idx) {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut doc.search_query)
+                                .desired_width(130.0)
+                                .font(FontId::proportional(13.0))
+                                .hint_text("查找文字 (Ctrl+F)"),
+                        );
+                        if focus_req {
+                            resp.request_focus();
+                        }
+                        if resp.changed() {
+                            search_changed = true;
+                        }
                     }
                     if icons::button(
                         ui,
                         "prev",
-                        "上一个命中",
-                        !self.search_hits.is_empty(),
+                        "上一个命中  (Shift+F3)",
+                        st.has_hits,
                         false,
                         ICON_BTN,
                     )
                     .clicked()
                     {
-                        self.jump_search(-1);
+                        pending_cmd = Some(Cmd::PrevHit);
                     }
                     if icons::button(
                         ui,
                         "next",
-                        "下一个命中",
-                        !self.search_hits.is_empty(),
+                        "下一个命中  (F3)",
+                        st.has_hits,
                         false,
                         ICON_BTN,
                     )
                     .clicked()
                     {
-                        self.jump_search(1);
+                        pending_cmd = Some(Cmd::NextHit);
                     }
-                    if !self.search_hits.is_empty() {
+                    if st.has_hits {
+                        let (cur, total) = self.active().map_or((0, 0), |d| {
+                            (d.search_current + 1, d.search_hits.len())
+                        });
                         ui.label(
-                            egui::RichText::new(format!(
-                                "{}/{}",
-                                self.search_current + 1,
-                                self.search_hits.len()
-                            ))
-                            .size(12.0),
+                            egui::RichText::new(format!("{cur}/{total}")).size(12.0),
                         );
                     }
                     vsep(ui);
@@ -1181,62 +2318,78 @@ impl eframe::App for CadviewApp {
                         ui,
                         "export",
                         "导出当前视图 PNG（所见即所得）",
-                        has_scene,
+                        st.has_scene && !st.loading,
                         false,
                         ICON_BTN,
                     )
                     .clicked()
                     {
-                        self.start_view_png_export(&ctx);
+                        pending_cmd = Some(Cmd::ExportViewPng);
                     }
-                    if icons::button(ui, "photo", "导出 PNG 整图", can_export, false, ICON_BTN)
+                    if icons::button(
+                        ui,
+                        "printer",
+                        "导出当前视图/窗口 PDF（可选比例尺与图幅）",
+                        st.has_scene && !st.loading && !st.exporting,
+                        false,
+                        ICON_BTN,
+                    )
+                    .clicked()
+                    {
+                        pending_cmd = Some(Cmd::ExportViewPdf);
+                    }
+                    if icons::button(ui, "photo", "导出 PNG 整图", st.can_export, false, ICON_BTN)
                         .clicked()
                     {
-                        self.start_export("png", false, &ctx);
+                        pending_cmd = Some(Cmd::ExportPng);
                     }
-                    if icons::button(ui, "file", "导出 SVG 整图", can_export, false, ICON_BTN)
+                    if icons::button(ui, "file", "导出 SVG 整图", st.can_export, false, ICON_BTN)
                         .clicked()
                     {
-                        self.start_export("svg", false, &ctx);
+                        pending_cmd = Some(Cmd::ExportSvg);
                     }
-                    if icons::button(ui, "pdf", "导出 PDF 整图", can_export, false, ICON_BTN)
+                    if icons::button(ui, "pdf", "导出 PDF 整图", st.can_export, false, ICON_BTN)
                         .clicked()
                     {
-                        self.start_export("pdf", false, &ctx);
+                        pending_cmd = Some(Cmd::ExportPdf);
                     }
                     if icons::button(
                         ui,
                         "pages",
                         "导出拆图 PDF（按图框多页）",
-                        can_export,
+                        st.can_export,
                         false,
                         ICON_BTN,
                     )
                     .clicked()
                     {
-                        self.start_export("pdf", true, &ctx);
+                        pending_cmd = Some(Cmd::ExportSheetsPdf);
                     }
                     vsep(ui);
 
                     let theme_icon = if self.dark { "theme_light" } else { "theme_dark" };
                     let theme_tip = if self.dark { "切换到浅色主题" } else { "切换到深色主题" };
                     if icons::button(ui, theme_icon, theme_tip, true, false, ICON_BTN).clicked() {
-                        self.toggle_theme();
+                        pending_cmd = Some(Cmd::ToggleTheme);
                     }
                     if icons::button(ui, "help", "帮助与关于  (F1)", true, false, ICON_BTN).clicked()
                     {
-                        self.about_open = true;
-                        if self.engine_info.is_none() {
-                            self.engine_info = Some(match cv_engine::locate_sidecar() {
-                                Some(exe) => cv_engine::run_version(&exe).map_err(|e| e.to_string()),
-                                None => Err("找不到侧车 gocad.exe".to_string()),
-                            });
-                        }
+                        pending_cmd = Some(Cmd::About);
                     }
                 });
             });
+        if let Some(c) = pending_cmd.take() {
+            self.run_cmd(c, &ctx);
+        }
+        if search_changed {
+            self.run_search();
+        }
+
+        // ===== 标签栏 =====
+        self.tab_strip(ui, &ctx);
 
         // ===== 底部状态栏 =====
+        let mut want_info = false;
         egui::Panel::bottom("statusbar")
             .exact_size(26.0)
             .frame(
@@ -1246,198 +2399,506 @@ impl eframe::App for CadviewApp {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    if let Some(f) = &self.file {
-                        ui.label(
-                            egui::RichText::new(
-                                f.file_name()
-                                    .map(|s| s.to_string_lossy().to_string())
-                                    .unwrap_or_default(),
-                            )
-                            .size(12.0),
-                        );
-                        ui.separator();
-                    }
-                    if self.loading || self.exporting {
-                        ui.spinner();
-                    }
-                    if let Some(err) = &self.error {
-                        ui.colored_label(ui.visuals().error_fg_color, err);
-                    } else {
-                        ui.label(egui::RichText::new(&self.status).size(12.0));
-                    }
-                    if let Some(scene) = &self.scene {
-                        let tch = scene
-                            .stats
-                            .by_kind
-                            .get("tch_entities")
-                            .copied()
-                            .unwrap_or(0);
-                        if tch > 0 {
-                            ui.colored_label(
-                                ui.visuals().warn_fg_color,
-                                "含天正对象，请导 T3 或 DXF",
-                            );
-                        }
-                        if scene.stats.skipped > 0 {
-                            let types: Vec<&str> = scene
-                                .stats
-                                .by_kind
-                                .iter()
-                                .filter(|(k, v)| k.starts_with("skipped_") && **v > 0)
-                                .map(|(k, _)| k.trim_start_matches("skipped_"))
-                                .collect();
-                            let tip = if types.is_empty() {
-                                String::new()
-                            } else {
-                                format!("（类型：{}）", types.join("、"))
-                            };
-                            let txt = format!(
-                                "已跳过 {} 个实体类型暂不支持{}",
-                                scene.stats.skipped, tip
-                            );
-                            let resp = ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(txt)
-                                        .size(12.0)
-                                        .color(ui.visuals().warn_fg_color),
+                    if let Some(doc) = self.tabs.get(self.active_tab) {
+                        if let Some(f) = &doc.file {
+                            ui.label(
+                                egui::RichText::new(
+                                    f.file_name()
+                                        .map(|s| s.to_string_lossy().to_string())
+                                        .unwrap_or_default(),
                                 )
-                                .sense(egui::Sense::click()),
-                            );
-                            if resp.clicked() {
-                                self.show_info = true;
-                            }
-                        }
-                        if self.measure_kind == 1 && self.measure_pts.len() == 2 {
-                            let d = cv_measure::distance(self.measure_pts[0], self.measure_pts[1]);
-                            ui.colored_label(
-                                ui.visuals().error_fg_color,
-                                format!("距离 {d:.3}"),
-                            );
-                        } else if self.measure_kind == 2 && self.measure_pts.len() >= 3 {
-                            let len = cv_measure::polyline_length(&self.measure_pts, true);
-                            let area = cv_measure::polygon_area(&self.measure_pts);
-                            ui.colored_label(
-                                ui.visuals().error_fg_color,
-                                format!("周长 {len:.3}  面积 {area:.3}"),
-                            );
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(format!("缩放 {:.3} px/单位", self.view.scale))
-                                    .size(12.0),
-                            );
-                            ui.separator();
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "中心 ({:.2}, {:.2})",
-                                    self.view.center[0], self.view.center[1]
-                                ))
                                 .size(12.0),
                             );
-                            if let Some(w) = self.cursor_world {
-                                ui.separator();
-                                ui.label(
-                                    egui::RichText::new(format!("光标 ({:.2}, {:.2})", w[0], w[1]))
-                                        .size(12.0),
+                            ui.separator();
+                        }
+                        if doc.loading || self.exporting {
+                            ui.spinner();
+                        }
+                        if let Some(err) = &doc.error {
+                            ui.colored_label(ui.visuals().error_fg_color, err);
+                        } else {
+                            ui.label(egui::RichText::new(&doc.status).size(12.0));
+                        }
+                        if let Some(scene) = &doc.scene {
+                            let tch = scene
+                                .stats
+                                .by_kind
+                                .get("tch_entities")
+                                .copied()
+                                .unwrap_or(0);
+                            let proxy_empty = scene
+                                .stats
+                                .by_kind
+                                .get("proxy_empty")
+                                .copied()
+                                .unwrap_or(0);
+                            if proxy_empty > 0 {
+                                ui.colored_label(
+                                    ui.visuals().warn_fg_color,
+                                    "含代理对象但未保存代理图形，请导 T3 或 DXF",
+                                );
+                            } else if tch > 0 {
+                                ui.colored_label(
+                                    ui.visuals().warn_fg_color,
+                                    if scene.stats.proxy_rendered > 0 {
+                                        "含天正/自定义对象（已按代理图形只读显示）"
+                                    } else {
+                                        "含天正对象，请导 T3 或 DXF"
+                                    },
                                 );
                             }
-                        });
+                            if scene.stats.skipped > 0 {
+                                let types: Vec<&str> = scene
+                                    .stats
+                                    .by_kind
+                                    .iter()
+                                    .filter(|(k, v)| k.starts_with("skipped_") && **v > 0)
+                                    .map(|(k, _)| k.trim_start_matches("skipped_"))
+                                    .collect();
+                                let tip = if types.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("（类型：{}）", types.join("、"))
+                                };
+                                let txt = format!(
+                                    "已跳过 {} 个实体类型暂不支持{}",
+                                    scene.stats.skipped, tip
+                                );
+                                let resp = ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(txt)
+                                            .size(12.0)
+                                            .color(ui.visuals().warn_fg_color),
+                                    )
+                                    .sense(egui::Sense::click()),
+                                );
+                                if resp.clicked() {
+                                    want_info = true;
+                                }
+                            }
+                            if !doc.measure_text.is_empty() {
+                                ui.colored_label(
+                                    ui.visuals().error_fg_color,
+                                    doc.measure_text.replace('\n', "  "),
+                                );
+                            } else if doc.hand_tool {
+                                ui.label(
+                                    egui::RichText::new("手型平移：左键拖动平移视图")
+                                        .size(12.0)
+                                        .weak(),
+                                );
+                            } else if doc.measure_kind != 0 {
+                                let n = doc.measure_pts.len();
+                                let hint = match doc.measure_kind {
+                                    1 => format!("距离测量：已选 {n}/2 点"),
+                                    2 => format!("面积测量：已选 {n} 点（双击完成）"),
+                                    3 => format!("角度测量：已选 {n}/3 点"),
+                                    4 => format!("半径测量：已选 {n}/3 点"),
+                                    5 => format!("折线长度：已选 {n} 点（双击完成）"),
+                                    6 => String::from("文字标注：点击放置位置"),
+                                    _ => String::new(),
+                                };
+                                ui.label(egui::RichText::new(hint).size(12.0).weak());
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if let Some(scene) = &doc.scene {
+                                        if !scene.layouts.is_empty() {
+                                            let space = doc
+                                                .layout
+                                                .and_then(|i| scene.layouts.get(i))
+                                                .map(|l| format!("布局: {}", l.name))
+                                                .unwrap_or_else(|| String::from("模型"));
+                                            ui.label(egui::RichText::new(space).size(12.0));
+                                            ui.separator();
+                                        }
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "缩放 {:.3} px/单位",
+                                            doc.view.scale
+                                        ))
+                                        .size(12.0),
+                                    );
+                                    ui.separator();
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "中心 ({:.2}, {:.2})",
+                                            doc.view.center[0], doc.view.center[1]
+                                        ))
+                                        .size(12.0),
+                                    );
+                                    if let Some(w) = self.cursor_world {
+                                        ui.separator();
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "光标 ({:.2}, {:.2})",
+                                                w[0], w[1]
+                                            ))
+                                            .size(12.0),
+                                        );
+                                    }
+                                },
+                            );
+                        }
+                    } else {
+                        ui.label(
+                            egui::RichText::new("就绪 — 打开 DWG/DXF 开始").size(12.0),
+                        );
                     }
                 });
             });
-
-        // ===== 左侧图层面板 =====
-        let mut toggle_all = None;
+        if want_info {
+            self.show_info = true;
+        }
+        // ===== 左侧图层面板（底部内嵌布局栏，宽度与面板一致） =====
+        let active_idx = self.active_tab;
+        let mut toggle_all: Option<bool> = None;
         let mut isolate: Option<usize> = None;
-        if self.show_layers && self.scene.is_some() {
-            let panel_w = if self.layers_collapsed { 44.0 } else { 220.0 };
-            egui::Panel::left("layers")
-                .resizable(!self.layers_collapsed)
+        let mut layer_toggle: Option<(usize, bool)> = None;
+        let mut toggle_gray: Option<bool> = None;
+        let mut highlight_color: Option<[u8; 3]> = None;
+        let mut clear_overrides = false;
+        let mut override_set: Option<(usize, Option<[u8; 3]>)> = None;
+        let mut isolate_layer: Option<usize> = None;
+        let mut highlight_layer: Option<usize> = None;
+        let mut expand_layers = false;
+        let mut collapse_layers = false;
+        let layers_open = self.show_layers
+            && self
+                .tabs
+                .get(active_idx)
+                .map_or(false, |d| d.scene.is_some());
+        if layers_open {
+            let collapsed = self.layers_collapsed;
+            let panel_w = if collapsed {
+                44.0
+            } else {
+                self.layers_width.clamp(160.0, 640.0)
+            };
+            // 收窄和展开使用不同的面板 id，避免收窄时的 44px 覆盖展开后的记忆宽度。
+            let panel_id = if collapsed { "layers_collapsed" } else { "layers" };
+            let panel_resp = egui::Panel::left(panel_id)
+                .resizable(!collapsed)
                 .default_size(panel_w)
-                .size_range(if self.layers_collapsed { 44.0..=44.0 } else { 180.0..=360.0 })
+                .size_range(if collapsed { 44.0..=44.0 } else { 160.0..=640.0 })
                 .show(ui, |ui| {
+                    // 布局栏内嵌在图层面板底部：宽度自动与图层面板一致，放不下时用下拉菜单。
+                    self.layout_bar(ui, &ctx);
                     if self.layers_collapsed {
                         ui.add_space(4.0);
                         ui.vertical_centered(|ui| {
                             if icons::button(ui, "layers", "展开图层面板", true, false, 30.0)
                                 .clicked()
                             {
-                                self.layers_collapsed = false;
+                                expand_layers = true;
                             }
                         });
                     } else {
                         ui.add_space(4.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.strong("图层");
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("全部开").clicked() {
-                                    toggle_all = Some(true);
+                            if ui.small_button("全部开").clicked() {
+                                toggle_all = Some(true);
+                            }
+                            if ui.small_button("全部关").clicked() {
+                                toggle_all = Some(false);
+                            }
+                            if ui.small_button("收窄").clicked() {
+                                collapse_layers = true;
+                            }
+                        });
+                        if let Some(doc) = self.tabs.get(active_idx) {
+                            ui.add_space(2.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .selectable_label(doc.gray_mode, "灰显")
+                                    .on_hover_text(
+                                        "标准式样：灰显全部图层，仅标亮/指定颜色的图层按彩色显示",
+                                    )
+                                    .clicked()
+                                {
+                                    toggle_gray = Some(!doc.gray_mode);
                                 }
-                                if ui.small_button("全部关").clicked() {
-                                    toggle_all = Some(false);
+                                let mut hc = doc.highlight_color;
+                                if ui
+                                    .color_edit_button_srgb(&mut hc)
+                                    .on_hover_text("标亮颜色：灰显时用于“灰显并标亮”的图层")
+                                    .changed()
+                                {
+                                    highlight_color = Some(hc);
                                 }
-                                if ui.small_button("收窄").clicked() {
-                                    self.layers_collapsed = true;
+                                if ui
+                                    .small_button("清除标亮")
+                                    .on_hover_text("清除全部图层指定颜色并恢复原色显示")
+                                    .clicked()
+                                {
+                                    clear_overrides = true;
                                 }
                             });
-                        });
+
+                        }
                         ui.add_space(2.0);
                         ui.separator();
                         egui::ScrollArea::vertical().show(ui, |ui| {
-                        if let Some(scene) = &self.scene {
-                            for (i, layer) in scene.layers.iter().enumerate() {
-                                let vis = self.layers_visible.get(i).copied().unwrap_or(true);
-                                ui.horizontal(|ui| {
-                                    let mut v = vis;
-                                    if ui.checkbox(&mut v, "").changed() {
-                                        if let Some(slot) = self.layers_visible.get_mut(i) {
-                                            *slot = v;
-                                        }
+                            if let Some(doc) = self.tabs.get(active_idx) {
+                                if let Some(scene) = &doc.scene {
+                                    for (i, layer) in scene.layers.iter().enumerate() {
+                                        let vis = doc
+                                            .layers_visible
+                                            .get(i)
+                                            .copied()
+                                            .unwrap_or(true);
+                                        let override_color = doc
+                                            .layers_color_override
+                                            .get(i)
+                                            .copied()
+                                            .flatten();
+                                        ui.horizontal(|ui| {
+                                            let mut v = vis;
+                                            if ui.checkbox(&mut v, "").changed() {
+                                                layer_toggle = Some((i, v));
+                                            }
+                                            let mut col = override_color.unwrap_or(layer.color);
+                                            let resp = ui
+                                                .color_edit_button_srgb(&mut col)
+                                                .on_hover_text(
+                                                    "点击设置该层显示颜色（灰显时作为标亮色）",
+                                                );
+                                            if resp.changed() {
+                                                override_set = Some((i, Some(col)));
+                                            }
+                                            let label = if layer.name.is_empty() {
+                                                format!("图层 {i}")
+                                            } else {
+                                                layer.name.clone()
+                                            };
+                                            let text_color = if vis {
+                                                ui.visuals().text_color()
+                                            } else {
+                                                ui.visuals().weak_text_color()
+                                            };
+                                            let full_name = label.clone();
+                                            let resp = ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(label).color(text_color),
+                                                    )
+                                                    .sense(egui::Sense::click())
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(format!(
+                                                    "{full_name}\n双击图层名：独显该层（再次双击恢复全部）；右键更多图层操作"
+                                                ));
+                                            if resp.double_clicked() {
+                                                isolate = Some(i);
+                                            }
+                                            resp.context_menu(|ui| {
+                                                ui.set_min_width(170.0);
+                                                if icons::menu_item(
+                                                    ui, "close", "隐藏此层", false, true,
+                                                )
+                                                .clicked()
+                                                {
+                                                    layer_toggle = Some((i, false));
+                                                    ui.close();
+                                                }
+                                                if icons::menu_item(
+                                                    ui, "eye", "显示此层", false, true,
+                                                )
+                                                .clicked()
+                                                {
+                                                    layer_toggle = Some((i, true));
+                                                    ui.close();
+                                                }
+                                                if icons::menu_item(
+                                                    ui, "sidebar", "仅显示此层", false, true,
+                                                )
+                                                .clicked()
+                                                {
+                                                    isolate_layer = Some(i);
+                                                    ui.close();
+                                                }
+                                                if icons::menu_item(
+                                                    ui,
+                                                    "highlight",
+                                                    "灰显其他并标亮此层",
+                                                    false,
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
+                                                    highlight_layer = Some(i);
+                                                    ui.close();
+                                                }
+                                                ui.separator();
+                                                if icons::menu_item(
+                                                    ui,
+                                                    "clear",
+                                                    "恢复此层原色",
+                                                    false,
+                                                    override_color.is_some(),
+                                                )
+                                                .clicked()
+                                                {
+                                                    override_set = Some((i, None));
+                                                    ui.close();
+                                                }
+                                            });
+                                        });
                                     }
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(12.0, 12.0),
-                                        egui::Sense::hover(),
-                                    );
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        2.0,
-                                        adapt_color(layer.color, self.dark),
-                                    );
-                                    let resp = ui
-                                        .add(egui::Label::new(if layer.name.is_empty() {
-                                            format!("图层 {i}")
-                                        } else {
-                                            layer.name.clone()
-                                        }).sense(egui::Sense::click()))
-                                        .on_hover_text("双击图层名：独显该层（再次双击恢复全部）");
-                                    if resp.double_clicked() {
-                                        isolate = Some(i);
-                                    }
-                                });
+                                }
                             }
-                        }
                         });
                     }
                 });
+            if !collapsed {
+                let actual_w = panel_resp.response.rect.width();
+                if (actual_w - self.layers_width).abs() > 0.5 {
+                    self.layers_width = actual_w.clamp(160.0, 640.0);
+                    self.layers_width_dirty = true;
+                }
             }
-        if let Some(v) = toggle_all {
-            for slot in &mut self.layers_visible {
-                *slot = v;
+        } else if self.layers_width_dirty {
+            if !ctx.input(|i| i.pointer.any_down()) {
+                self.save_cfg();
+                self.layers_width_dirty = false;
             }
         }
+        if self.layers_width_dirty && !ctx.input(|i| i.pointer.any_down()) {
+            self.save_cfg();
+            self.layers_width_dirty = false;
+        }
+        if expand_layers {
+            self.layers_collapsed = false;
+        }
+        if collapse_layers {
+            self.layers_collapsed = true;
+        }
+        let mut style_changed = false;
+        if let Some((i, v)) = layer_toggle {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                if let Some(slot) = doc.layers_visible.get_mut(i) {
+                    *slot = v;
+                }
+            }
+            style_changed = true;
+        }
+        if let Some(v) = toggle_all {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                for slot in &mut doc.layers_visible {
+                    *slot = v;
+                }
+            }
+            style_changed = true;
+        }
         if let Some(idx) = isolate {
-            let only_this = self
-                .layers_visible
-                .iter()
-                .enumerate()
-                .all(|(j, v)| if j == idx { *v } else { !*v });
-            for (j, slot) in self.layers_visible.iter_mut().enumerate() {
-                *slot = if only_this { true } else { j == idx };
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                let only_this = doc
+                    .layers_visible
+                    .iter()
+                    .enumerate()
+                    .all(|(j, v)| if j == idx { *v } else { !*v });
+                for (j, slot) in doc.layers_visible.iter_mut().enumerate() {
+                    *slot = if only_this { true } else { j == idx };
+                }
+            }
+            style_changed = true;
+        }
+        if let Some((i, c)) = override_set {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                let n = doc.scene.as_ref().map_or(0, |s| s.layers.len());
+                if doc.layers_color_override.len() < n {
+                    doc.layers_color_override.resize(n, None);
+                }
+                if let Some(slot) = doc.layers_color_override.get_mut(i) {
+                    *slot = c;
+                }
+            }
+            style_changed = true;
+        }
+        if let Some(v) = toggle_gray {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                doc.gray_mode = v;
+            }
+            style_changed = true;
+        }
+        if let Some(c) = highlight_color {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                doc.highlight_color = c;
+            }
+        }
+        if clear_overrides {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                for slot in &mut doc.layers_color_override {
+                    *slot = None;
+                }
+                doc.gray_mode = false;
+                doc.status = String::from("已恢复全部图层原色");
+            }
+            style_changed = true;
+        }
+        if let Some(layer_i) = isolate_layer {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                for (j, slot) in doc.layers_visible.iter_mut().enumerate() {
+                    *slot = j == layer_i;
+                }
+                if let Some(slot) = doc.layers_visible.get_mut(layer_i) {
+                    *slot = true;
+                }
+                let name = doc
+                    .scene
+                    .as_ref()
+                    .and_then(|s| s.layers.get(layer_i))
+                    .map(|l| l.name.clone())
+                    .unwrap_or_default();
+                doc.status = format!("仅显示图层「{name}」");
+            }
+            style_changed = true;
+        }
+        if let Some(layer_i) = highlight_layer {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                doc.gray_mode = true;
+                let n = doc.scene.as_ref().map_or(0, |s| s.layers.len());
+                doc.layers_color_override = vec![None; n];
+                let hc = doc.highlight_color;
+                if let Some(slot) = doc.layers_color_override.get_mut(layer_i) {
+                    *slot = Some(hc);
+                }
+                if let Some(slot) = doc.layers_visible.get_mut(layer_i) {
+                    *slot = true;
+                }
+                let name = doc
+                    .scene
+                    .as_ref()
+                    .and_then(|s| s.layers.get(layer_i))
+                    .map(|l| l.name.clone())
+                    .unwrap_or_default();
+                doc.status = format!("已灰显其他图层，标亮图层「{name}」");
+            }
+            style_changed = true;
+        }
+        if style_changed {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                doc.frame_cache = None;
+                doc.poly_tile_cache.clear();
+                doc.text_tile_cache.clear();
+                doc.tile_scale = 0;
+                doc.tile_layers = 0;
             }
         }
 
         // ===== 右侧信息面板 =====
-        if self.show_info && self.scene.is_some() {
+        let mut expand_info = false;
+        let mut collapse_info = false;
+        let mut sheet_pick: Option<[f64; 4]> = None;
+        let info_open = self.show_info
+            && self
+                .tabs
+                .get(active_idx)
+                .map_or(false, |d| d.scene.is_some());
+        if info_open {
             let info_w = if self.info_collapsed { 44.0 } else { 230.0 };
             egui::Panel::right("info")
                 .resizable(!self.info_collapsed)
@@ -1450,7 +2911,7 @@ impl eframe::App for CadviewApp {
                             if icons::button(ui, "info", "展开图纸信息", true, false, 30.0)
                                 .clicked()
                             {
-                                self.info_collapsed = false;
+                                expand_info = true;
                             }
                         });
                     } else {
@@ -1459,161 +2920,275 @@ impl eframe::App for CadviewApp {
                             ui.strong("图纸信息");
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.small_button("收窄").clicked() {
-                                    self.info_collapsed = true;
+                                    collapse_info = true;
                                 }
                             });
                         });
                         ui.add_space(2.0);
                         ui.separator();
                         egui::ScrollArea::vertical().show(ui, |ui| {
-                        if let Some(scene) = &self.scene {
-                            egui::Grid::new("info-grid")
-                                .num_columns(2)
-                                .striped(true)
-                                .show(ui, |ui| {
-                                    ui.label("版本");
-                                    let vlabel = dwg_version_label(&scene.meta.dwg);
-                                    ui.label(if vlabel.is_empty() {
-                                        scene.meta.dwg.clone()
-                                    } else {
-                                        format!("{} · {}", scene.meta.dwg, vlabel)
-                                    });
-                                    ui.end_row();
-                                    ui.label("单位");
-                                    let unit_disp: &str = match scene.meta.units.as_str() {
-                                        "" | "unit" => "未声明",
-                                        "mm" => "毫米 (mm)",
-                                        "m" => "米 (m)",
-                                        "inch" | "in" => "英寸 (in)",
-                                        other => other,
-                                    };
-                                    ui.label(unit_disp);
-                                    ui.end_row();
-                                    ui.label("实体数");
-                                    ui.label(scene.stats.entities.to_string());
-                                    ui.end_row();
-                                    ui.label("已画 / 跳过");
-                                    ui.label(format!(
-                                        "{} / {}",
-                                        scene.stats.serialized, scene.stats.skipped
-                                    ));
-                                    ui.end_row();
-                                    ui.label("文本数");
-                                    ui.label(scene.stats.texts.to_string());
-                                    ui.end_row();
-                                    ui.label("图层数");
-                                    ui.label(scene.layers.len().to_string());
-                                    ui.end_row();
-                                    ui.label("图框数");
-                                    ui.label(scene.sheets.len().to_string());
-                                    ui.end_row();
-                                    let tch = scene
-                                        .stats
-                                        .by_kind
-                                        .get("tch_entities")
-                                        .copied()
-                                        .unwrap_or(0);
-                                    if tch > 0 || scene.stats.proxy_entities > 0 {
-                                        ui.label("天正/代理");
-                                        ui.label(format!(
-                                            "{} 个{}",
-                                            tch.max(scene.stats.proxy_entities),
-                                            if scene.stats.proxy_rendered > 0 {
-                                                format!("（可显示 {}）", scene.stats.proxy_rendered)
+                            if let Some(doc) = self.tabs.get(active_idx) {
+                                if let Some(scene) = &doc.scene {
+                                    egui::Grid::new("info-grid")
+                                        .num_columns(2)
+                                        .striped(true)
+                                        .show(ui, |ui| {
+                                            ui.label("版本");
+                                            let vlabel = dwg_version_label(&scene.meta.dwg);
+                                            ui.label(if vlabel.is_empty() {
+                                                scene.meta.dwg.clone()
                                             } else {
-                                                String::new()
-                                            }
-                                        ));
-                                        ui.end_row();
-                                    }
-                                });
-                            if !scene.stats.tch_classes.is_empty() {
-                                ui.separator();
-                                ui.strong("第三方类名（CLASSES）");
-                                for c in &scene.stats.tch_classes {
-                                    ui.label(egui::RichText::new(c).size(12.0));
-                                }
-                            }
-                            if !scene.stats.by_kind.is_empty() {
-                                ui.separator();
-                                ui.strong("按类型");
-                                egui::Grid::new("kind-grid")
-                                    .num_columns(2)
-                                    .striped(true)
-                                    .show(ui, |ui| {
-                                        for (k, v) in &scene.stats.by_kind {
-                                            ui.label(k);
-                                            ui.label(v.to_string());
+                                                format!("{} · {}", scene.meta.dwg, vlabel)
+                                            });
                                             ui.end_row();
+                                            ui.label("单位");
+                                            let unit_disp: &str = match scene.meta.units.as_str() {
+                                                "" | "unit" => "未声明",
+                                                "mm" => "毫米 (mm)",
+                                                "m" => "米 (m)",
+                                                "inch" | "in" => "英寸 (in)",
+                                                other => other,
+                                            };
+                                            ui.label(unit_disp);
+                                            ui.end_row();
+                                            ui.label("实体数");
+                                            ui.label(scene.stats.entities.to_string());
+                                            ui.end_row();
+                                            ui.label("已画 / 跳过");
+                                            ui.label(format!(
+                                                "{} / {}",
+                                                scene.stats.serialized, scene.stats.skipped
+                                            ));
+                                            ui.end_row();
+                                            ui.label("文本数");
+                                            ui.label(scene.stats.texts.to_string());
+                                            ui.end_row();
+                                            ui.label("图层数");
+                                            ui.label(scene.layers.len().to_string());
+                                            ui.end_row();
+                                            ui.label("图框数");
+                                            ui.label(scene.sheets.len().to_string());
+                                            ui.end_row();
+                                            if !scene.layouts.is_empty() {
+                                                ui.label("布局数");
+                                                ui.label(scene.layouts.len().to_string());
+                                                ui.end_row();
+                                            }
+                                            let tch = scene
+                                                .stats
+                                                .by_kind
+                                                .get("tch_entities")
+                                                .copied()
+                                                .unwrap_or(0);
+                                            if tch > 0 || scene.stats.proxy_entities > 0 {
+                                                ui.label("天正/代理");
+                                                ui.label(format!(
+                                                    "{} 个{}",
+                                                    tch.max(scene.stats.proxy_entities),
+                                                    if scene.stats.proxy_rendered > 0 {
+                                                        format!(
+                                                            "（可显示 {}）",
+                                                            scene.stats.proxy_rendered
+                                                        )
+                                                    } else {
+                                                        String::new()
+                                                    }
+                                                ));
+                                                ui.end_row();
+                                            }
+                                        });
+                                    if !scene.stats.tch_classes.is_empty() {
+                                        ui.separator();
+                                        ui.strong("第三方类名（CLASSES）");
+                                        for c in &scene.stats.tch_classes {
+                                            ui.label(egui::RichText::new(c).size(12.0));
                                         }
-                                    });
-                            }
-                            if !scene.sheets.is_empty() {
-                                ui.separator();
-                                ui.strong("图框（点击跳转）");
-                                for s in &scene.sheets {
-                                    if ui
-                                        .selectable_label(
-                                            false,
-                                            format!(
-                                                "{} [{}]",
-                                                s.name,
-                                                s.bbox
-                                                    .iter()
-                                                    .map(|v| format!("{v:.0}"))
-                                                    .collect::<Vec<_>>()
-                                                    .join(", ")
-                                            ),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.pending_fit_bbox = Some(s.bbox);
+                                    }
+                                    if !scene.stats.by_kind.is_empty() {
+                                        ui.separator();
+                                        ui.strong("按类型");
+                                        egui::Grid::new("kind-grid")
+                                            .num_columns(2)
+                                            .striped(true)
+                                            .show(ui, |ui| {
+                                                for (k, v) in &scene.stats.by_kind {
+                                                    ui.label(k);
+                                                    ui.label(v.to_string());
+                                                    ui.end_row();
+                                                }
+                                            });
+                                    }
+                                    if !scene.sheets.is_empty() {
+                                        ui.separator();
+                                        ui.strong("图框（点击跳转）");
+                                        for s in &scene.sheets {
+                                            if ui
+                                                .selectable_label(
+                                                    false,
+                                                    format!(
+                                                        "{} [{}]",
+                                                        s.name,
+                                                        s.bbox
+                                                            .iter()
+                                                            .map(|v| format!("{v:.0}"))
+                                                            .collect::<Vec<_>>()
+                                                            .join(", ")
+                                                    ),
+                                                )
+                                                .clicked()
+                                            {
+                                                sheet_pick = Some(s.bbox);
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
                         });
                     }
                 });
+        }
+        if expand_info {
+            self.info_collapsed = false;
+        }
+        if collapse_info {
+            self.info_collapsed = true;
+        }
+        if let Some(bbox) = sheet_pick {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                doc.pending_fit_bbox = Some(bbox);
+                doc.needs_fit = true;
             }
+        }
 
         // ===== 中央画布 =====
+        let mut canvas_cmd: Option<Cmd> = None;
+        let mut new_cursor_world: Option<Option<[f64; 2]>> = None;
+        let canvas_st = self.menu_state();
+        let mut new_canvas_rect = self.canvas_rect;
+        let toolbar_block = self.sel_toolbar_rect;
+        let picking_window = self.view_pdf_picking;
+        let modal_open = self.view_pdf_open
+            || self.about_open
+            || self
+                .active()
+                .and_then(|d| d.note_at)
+                .is_some();
+        let input_blocked = picking_window || modal_open;
+        let mut pick_start_local = self.view_pdf_pick_start;
+        let mut pick_done: Option<[f64; 4]> = None;
+        let mut pick_cancel_click = false;
         egui::CentralPanel::default().show(ui, |ui| {
             let bg = ui.visuals().extreme_bg_color;
             let (response, painter) =
                 ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
             let rect = response.rect;
+            new_canvas_rect = rect;
             painter.rect_filled(rect, 0.0, bg);
 
+            // 画布右键菜单：测量模式下右键用于退点/取消，不再弹菜单。
+            if !picking_window && !modal_open && canvas_st.measure_kind == 0 {
+                response.context_menu(|ui| {
+                    if let Some(c) = commands::canvas_menu_ui(ui, &canvas_st) {
+                        canvas_cmd = Some(c);
+                    }
+                });
+            }
+
+            let Some(doc) = self.tabs.get_mut(active_idx) else {
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "点击「打开」或把 DWG/DXF 拖进窗口",
+                    FontId::proportional(15.0),
+                    ui.visuals().weak_text_color(),
+                );
+                return;
+            };
+
             let vp = [rect.width() as f64, rect.height() as f64];
-            if let Some(b) = self.pending_fit_bbox.take() {
-                self.view = cv_render::fit_bbox(b, vp);
-                self.needs_fit = false;
-                self.last_interaction = std::time::Instant::now();
-            } else if self.needs_fit {
-                if let Some(scene) = &self.scene {
-                    self.view = cv_render::fit_view(scene, vp);
+            if let Some(b) = doc.pending_fit_bbox.take() {
+                doc.view = cv_render::fit_bbox(b, vp);
+                doc.needs_fit = false;
+                doc.last_interaction = std::time::Instant::now();
+            } else if doc.needs_fit {
+                if let Some(scene) = &doc.scene {
+                    doc.view = cv_render::fit_view(scene, vp);
                 }
-                self.needs_fit = false;
-                self.last_interaction = std::time::Instant::now();
+                doc.needs_fit = false;
+                doc.last_interaction = std::time::Instant::now();
+            }
+
+            // 窗口选择模式：左键拖出 PDF 导出窗口（不触发平移/缩放/选择）
+            if picking_window {
+                if response.secondary_clicked() {
+                    pick_cancel_click = true;
+                }
+                if response.drag_started() && ui.input(|i| i.pointer.primary_down()) {
+                    pick_start_local = response.interact_pointer_pos();
+                }
+                if let Some(start) = pick_start_local {
+                    if response.drag_stopped() {
+                        if let Some(cur) = response.interact_pointer_pos() {
+                            let min = Pos2::new(start.x.min(cur.x), start.y.min(cur.y));
+                            let max = Pos2::new(start.x.max(cur.x), start.y.max(cur.y));
+                            if max.x - min.x > 6.0 && max.y - min.y > 6.0 {
+                                let to_rel = |p: Pos2| {
+                                    [
+                                        (p.x - rect.center().x) as f64,
+                                        (p.y - rect.center().y) as f64,
+                                    ]
+                                };
+                                let w1 = doc.view.screen_to_world(to_rel(min));
+                                let w2 = doc.view.screen_to_world(to_rel(max));
+                                pick_done = Some([
+                                    w1[0].min(w2[0]),
+                                    w1[1].min(w2[1]),
+                                    w1[0].max(w2[0]),
+                                    w1[1].max(w2[1]),
+                                ]);
+                            }
+                        }
+                        pick_start_local = None;
+                    }
+                }
             }
 
             // 平移：中键拖动，或空格+左键拖动，或手型工具+左键拖动
             let space_down = ui.input(|i| i.key_down(egui::Key::Space));
-            let panning = response.dragged_by(egui::PointerButton::Middle)
-                || (space_down && response.dragged_by(egui::PointerButton::Primary))
-                || (self.hand_tool && response.dragged_by(egui::PointerButton::Primary))
-                || (self.measure_kind != 2 && response.dragged_by(egui::PointerButton::Secondary));
+            if response.hovered() {
+                let icon = if picking_window {
+                    egui::CursorIcon::Crosshair
+                } else if doc.hand_tool || space_down {
+                    if response.dragged_by(egui::PointerButton::Primary)
+                        || response.dragged_by(egui::PointerButton::Middle)
+                    {
+                        egui::CursorIcon::Grabbing
+                    } else {
+                        egui::CursorIcon::Grab
+                    }
+                } else if doc.measure_kind != 0 {
+                    egui::CursorIcon::Crosshair
+                } else {
+                    egui::CursorIcon::Default
+                };
+                ui.ctx().set_cursor_icon(icon);
+            }
+            let panning = !input_blocked
+                && (response.dragged_by(egui::PointerButton::Middle)
+                    || (space_down && response.dragged_by(egui::PointerButton::Primary))
+                    || (doc.hand_tool && response.dragged_by(egui::PointerButton::Primary))
+                    || (doc.measure_kind != 2
+                        && response.dragged_by(egui::PointerButton::Secondary)));
             if panning {
                 let d = response.drag_delta();
-                self.view.center[0] -= d.x as f64 / self.view.scale;
-                self.view.center[1] += d.y as f64 / self.view.scale;
-                self.last_interaction = std::time::Instant::now();
+                doc.view.center[0] -= d.x as f64 / doc.view.scale;
+                doc.view.center[1] += d.y as f64 / doc.view.scale;
+                doc.last_interaction = std::time::Instant::now();
             }
 
             // 缩放：滚轮以光标为中心；双击适应全图
             // 正在拖动时忽略滚轮，避免与平移/框选同时触发
-            if response.hovered() && !response.dragged() {
+            if !input_blocked && response.hovered() && !response.dragged() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                 if scroll.abs() > 0.01 {
                     if let Some(pos) = response.hover_pos() {
@@ -1622,26 +3197,26 @@ impl eframe::App for CadviewApp {
                             (pos.y - rect.center().y) as f64,
                         ];
                         let factor = (scroll as f64 * 0.003).exp().clamp(0.5, 2.0);
-                        self.view.zoom_at(factor, anchor);
-                        self.last_interaction = std::time::Instant::now();
+                        doc.view.zoom_at(factor, anchor);
+                        doc.last_interaction = std::time::Instant::now();
                     }
                 }
             }
-            if response.double_clicked() && self.measure_kind == 0 {
-                self.pending_fit_bbox = None;
-                self.needs_fit = true;
-                self.last_interaction = std::time::Instant::now();
+            if !input_blocked && response.double_clicked() && doc.measure_kind == 0 {
+                doc.pending_fit_bbox = None;
+                doc.needs_fit = true;
+                doc.last_interaction = std::time::Instant::now();
             }
 
-            // 框选缩放（左键拖拽矩形；空格平移与测量模式除外）
-            if self.measure_kind == 0 {
+            // 框选缩放（左键拖拽矩形；手型/空格平移与测量模式除外）
+            if !input_blocked && doc.measure_kind == 0 && !doc.hand_tool {
                 if !space_down
                     && response.drag_started()
                     && ui.input(|i| i.pointer.primary_down())
                 {
-                    self.box_start = response.interact_pointer_pos();
+                    doc.box_start = response.interact_pointer_pos();
                 }
-                if let Some(start) = self.box_start {
+                if let Some(start) = doc.box_start {
                     if let Some(cur) = response.interact_pointer_pos() {
                         let min = Pos2::new(start.x.min(cur.x), start.y.min(cur.y));
                         let max = Pos2::new(start.x.max(cur.x), start.y.max(cur.y));
@@ -1666,26 +3241,26 @@ impl eframe::App for CadviewApp {
                                         (p.y - rect.center().y) as f64,
                                     ]
                                 };
-                                let w1 = self.view.screen_to_world(to_rel(min));
-                                let w2 = self.view.screen_to_world(to_rel(max));
+                                let w1 = doc.view.screen_to_world(to_rel(min));
+                                let w2 = doc.view.screen_to_world(to_rel(max));
                                 let ww = (w2[0] - w1[0]).abs().max(1e-9);
                                 let hh = (w2[1] - w1[1]).abs().max(1e-9);
-                                self.view.center =
+                                doc.view.center =
                                     [(w1[0] + w2[0]) / 2.0, (w1[1] + w2[1]) / 2.0];
-                                self.view.scale = ((rect.width() as f64 / ww)
+                                doc.view.scale = ((rect.width() as f64 / ww)
                                     .min(rect.height() as f64 / hh))
                                     .clamp(1e-3, 1e5);
-                                self.last_interaction = std::time::Instant::now();
+                                doc.last_interaction = std::time::Instant::now();
                             }
                         }
-                        self.box_start = None;
+                        doc.box_start = None;
                     }
                 }
             } else {
-                self.box_start = None;
+                doc.box_start = None;
             }
 
-            // 光标世界坐标与测量端点吸附（容差 10 屏幕像素）
+            // 光标世界坐标与测量吸附（容差 10 屏幕像素）
             let mut hover_world: Option<[f64; 2]> = None;
             let mut snap_pt: Option<[f64; 2]> = None;
             if let Some(pos) = response.hover_pos() {
@@ -1694,49 +3269,179 @@ impl eframe::App for CadviewApp {
                         (pos.x - rect.center().x) as f64,
                         (pos.y - rect.center().y) as f64,
                     ];
-                    let w = self.view.screen_to_world(rel);
+                    let w = doc.view.screen_to_world(rel);
                     hover_world = Some(w);
-                    if self.measure_kind != 0 {
-                        if let Some(flat) = &self.flat {
-                            let tol = 10.0 / self.view.scale;
-                            snap_pt = find_snap(flat, w, tol);
+                    if doc.measure_kind != 0 && doc.measure_kind != 6 {
+                        if let Some(flat) = &doc.flat {
+                            let tol = 10.0 / doc.view.scale;
+                            snap_pt = markup::find_snap(flat, w, tol);
                         }
                     }
                 }
             }
-            self.cursor_world = hover_world;
+            new_cursor_world = Some(hover_world);
 
-            // 测量点击
-            if self.measure_kind != 0 && response.clicked() {
+            // 普通模式点击拾取对象（用于快捷显隐/标亮所在图层）
+            if doc.measure_kind == 0
+                && !doc.hand_tool
+                && !input_blocked
+                && response.clicked()
+                && !response.double_clicked()
+            {
+                let pos = response
+                    .interact_pointer_pos()
+                    .or_else(|| response.hover_pos());
+                if pos.map_or(false, |p| toolbar_block.contains(p)) {
+                    // 点击选中对象悬浮工具条不穿透到画布
+                } else {
+                let w = pos.map(|p| {
+                    doc.view.screen_to_world([
+                        (p.x - rect.center().x) as f64,
+                        (p.y - rect.center().y) as f64,
+                    ])
+                });
+                let (picked, menu) = {
+                    let mut picked = None;
+                    let mut menu = None;
+                    if let (Some(w), Some(flat), Some(scene)) =
+                        (w, doc.flat.as_ref(), doc.scene.as_ref())
+                    {
+                        let layers_visible = &doc.layers_visible;
+                        let visible = |l: u16| {
+                            layers_visible.get(l as usize).copied().unwrap_or(true)
+                        };
+                        let candidates = markup::pick_candidates(
+                            flat,
+                            w,
+                            8.0 / doc.view.scale.max(1e-12),
+                            &visible,
+                        );
+                        picked = candidates.first().map(|c| c.sel);
+                        if candidates.len() > 1 {
+                            let items: Vec<PickMenuItem> = candidates
+                                .into_iter()
+                                .take(24)
+                                .map(|c| PickMenuItem {
+                                    sel: c.sel,
+                                    label: markup::describe_selection(flat, scene, c.sel),
+                                })
+                                .collect();
+                            menu = Some(PickMenu {
+                                pos: pos.unwrap_or(rect.center()),
+                                items,
+                                just_opened: true,
+                            });
+                        }
+                    }
+                    (picked, menu)
+                };
+                doc.selected = picked;
+                doc.pick_menu = menu;
+                if let Some(pm) = &doc.pick_menu {
+                    doc.status = format!(
+                        "此处有 {} 个重叠对象，请在弹出菜单选择（当前高亮 {}）",
+                        pm.items.len(),
+                        picked.map(|s| s.kind_label()).unwrap_or("对象")
+                    );
+                } else if let Some(sel) = picked {
+                    let lname = doc
+                        .scene
+                        .as_ref()
+                        .and_then(|s| s.layers.get(sel.layer as usize))
+                        .map(|l| l.name.clone())
+                        .unwrap_or_else(|| format!("图层 {}", sel.layer));
+                    doc.status = format!("已选中{}（图层 {}）", sel.kind_label(), lname);
+                } else if doc.flat.is_some() {
+                    doc.status = String::from("未选中对象");
+                }
+                }
+            }
+
+            // 测量/标注点击
+            if !input_blocked && doc.measure_kind != 0 && response.clicked() {
+                let double = response.double_clicked();
                 if let Some(w) = snap_pt.or(hover_world) {
-                    if self.measure_kind == 1 {
-                        if self.measure_pts.len() >= 2 {
-                            self.measure_pts.clear();
+                    match doc.measure_kind {
+                        1 => {
+                            if doc.measure_pts.len() >= 2 {
+                                doc.measure_pts.clear();
+                            }
+                            doc.measure_pts.push(w);
+                            if doc.measure_pts.len() == 2 {
+                                commit_measurement(doc, 1);
+                            }
                         }
-                        self.measure_pts.push(w);
-                    } else {
-                        if self.measure_pts.len() >= 32 {
-                            self.measure_pts.clear();
+                        2 => {
+                            if double {
+                                if doc.measure_pts.len() >= 3 {
+                                    commit_measurement(doc, 2);
+                                }
+                            } else {
+                                if doc.measure_pts.len() >= 64 {
+                                    doc.measure_pts.clear();
+                                }
+                                doc.measure_pts.push(w);
+                            }
                         }
-                        self.measure_pts.push(w);
+                        3 => {
+                            if doc.measure_pts.len() >= 3 {
+                                doc.measure_pts.clear();
+                            }
+                            doc.measure_pts.push(w);
+                            if doc.measure_pts.len() == 3 {
+                                commit_measurement(doc, 3);
+                            }
+                        }
+                        4 => {
+                            if doc.measure_pts.len() >= 3 {
+                                doc.measure_pts.clear();
+                            }
+                            doc.measure_pts.push(w);
+                            if doc.measure_pts.len() == 3 {
+                                commit_measurement(doc, 4);
+                            }
+                        }
+                        5 => {
+                            if double {
+                                if doc.measure_pts.len() >= 2 {
+                                    commit_measurement(doc, 5);
+                                }
+                            } else {
+                                if doc.measure_pts.len() >= 64 {
+                                    doc.measure_pts.clear();
+                                }
+                                doc.measure_pts.push(w);
+                            }
+                        }
+                        6 => {
+                            doc.note_at = Some(w);
+                            doc.note_input.clear();
+                        }
+                        _ => {}
                     }
                 }
             }
-            if self.measure_kind == 2 && response.secondary_clicked() {
-                self.measure_pts.pop();
+            if !input_blocked
+                && (doc.measure_kind == 2 || doc.measure_kind == 5)
+                && response.secondary_clicked()
+            {
+                doc.measure_pts.pop();
             }
 
-            if let (Some(scene), Some(flat)) = (&self.scene, &self.flat) {
+            if let (Some(scene), Some(flat)) = (doc.scene.as_ref(), doc.flat.as_ref()) {
+                let view = doc.view;
+                let dark = self.dark;
+                let layers_visible = &doc.layers_visible;
+                let layer_visible = |l: u16| {
+                    layers_visible.get(l as usize).copied().unwrap_or(true)
+                };
                 let clip_painter = painter.with_clip_rect(rect);
                 let center = rect.center();
-                let view = self.view;
                 let cull = rect.expand(8.0);
 
-                // 视口范围（略扩 10% 留边），后续折线/文字/填充/点都只查这些块。
+                // 视口范围：只比视口多留 8 屏幕像素给线宽/字形边缘。
                 let half_w = rect.width() as f64 / 2.0 / view.scale.max(1e-12);
                 let half_h = rect.height() as f64 / 2.0 / view.scale.max(1e-12);
-                // 只比视口多留 8 屏幕像素给线宽/字形边缘，避免 10% 留边把
-                // 视口外一圈大量块实例也拉进查询与缓存。
                 let margin_world = 8.0 / view.scale.max(1e-12);
                 let vis_minx = view.center[0] - half_w - margin_world;
                 let vis_maxx = view.center[0] + half_w + margin_world;
@@ -1744,16 +3449,32 @@ impl eframe::App for CadviewApp {
                 let vis_maxy = view.center[1] + half_h + margin_world;
                 let vis_bbox = [vis_minx, vis_miny, vis_maxx, vis_maxy];
 
-                // 只在真正拖动/缩放后的短时间内限制新块实例展开耗时；
-                // 绘制预算固定不变，避免鼠标微动导致细节档反复切换、图元闪现。
                 let recent_interaction =
-                    self.last_interaction.elapsed() < std::time::Duration::from_millis(120);
+                    doc.last_interaction.elapsed() < std::time::Duration::from_millis(120);
                 let fast_render = recent_interaction;
                 let max_fills = 120usize;
                 let max_points = 800usize;
 
-                // 帧间缓存：同一视图/图层/主题/细节档位时直接复用已构建形状，
-                // 鼠标移动、状态栏刷新等重绘不再重复 BVH 查询/投影/文字布局/填充三角化。
+                // 图层样式取色：显式覆盖色 > 灰显模式灰色 > 实体色/图层原色。
+                let layer_overrides = &doc.layers_color_override;
+                let gray_mode = doc.gray_mode;
+                let rgb_of = |l: u16, c: Option<[u8; 3]>| -> [u8; 3] {
+                    if let Some(oc) = layer_overrides.get(l as usize).copied().flatten() {
+                        oc
+                    } else if gray_mode {
+                        [136, 140, 146]
+                    } else {
+                        c.unwrap_or_else(|| {
+                            scene
+                                .layers
+                                .get(l as usize)
+                                .map(|x| x.color)
+                                .unwrap_or([255, 255, 255])
+                        })
+                    }
+                };
+
+                // 帧间缓存：同一视图/图层/主题时直接复用已构建形状。
                 let cache_key = FrameCacheKey {
                     center: [view.center[0].to_bits(), view.center[1].to_bits()],
                     scale: view.scale.to_bits(),
@@ -1763,10 +3484,14 @@ impl eframe::App for CadviewApp {
                         rect.width().to_bits(),
                         rect.height().to_bits(),
                     ],
-                    dark: self.dark,
-                    layers_hash: hash_layers(&self.layers_visible),
+                    dark,
+                    layers_hash: hash_layers(
+                        &doc.layers_visible,
+                        &doc.layers_color_override,
+                        doc.gray_mode,
+                    ),
                 };
-                let cache_hit = self
+                let cache_hit = doc
                     .frame_cache
                     .as_ref()
                     .map_or(false, |c| c.key == cache_key);
@@ -1792,19 +3517,7 @@ impl eframe::App for CadviewApp {
                     } else {
                         0.5
                     };
-                    let rgb_of = |l: u16, c: Option<[u8; 3]>| -> [u8; 3] {
-                        c.unwrap_or_else(|| {
-                            scene
-                                .layers
-                                .get(l as usize)
-                                .map(|x| x.color)
-                                .unwrap_or([255, 255, 255])
-                        })
-                    };
-
-                    // 块定义级本地几何缓存：同一块只展开一份本地几何，
-                    // 视口内所有实例直接复用，按各自位置变换绘制；实例逐个绘制、不截断，
-                    // 因此拖动时不会因“可见实例数变化”导致实体忽隐忽现。
+                    // 块定义级本地几何缓存：同一块只展开一份本地几何。
                     let max_lazy_instances = 4096usize;
                     let lazy_items: Vec<flatten::LazyDrawItem> = match &flat.lazy {
                         Some(lazy) => {
@@ -1816,7 +3529,7 @@ impl eframe::App for CadviewApp {
                                 max_lazy_instances,
                             );
                             for it in &items {
-                                lazy.ensure_local(scene, it.key.block, it.key.part);
+                                lazy.ensure_local(scene, &it.key);
                             }
                             items
                         }
@@ -1832,8 +3545,8 @@ impl eframe::App for CadviewApp {
                         flat,
                         vis_bbox,
                         max_fills,
-                        self.dark,
-                        &|l| self.layer_visible(l),
+                        dark,
+                        &layer_visible,
                         &rgb_of,
                     );
                     // 惰性块几何中的实心填充（本地几何 + 实例变换）
@@ -1841,12 +3554,15 @@ impl eframe::App for CadviewApp {
                         if let Some(lazy) = &flat.lazy {
                             let cache = lazy.local_cache.borrow();
                             for item in &lazy_items {
-                                let part = if item.key.part == 1 { 1u8 } else { 0u8 };
-                                let Some(entry) = cache.get(&(item.key.block, part)) else {
+                                                                let Some(entry) = cache.get(&item.key.cache_key()) else {
                                     continue;
                                 };
                                 let xf = flatten::xf_from_bits(&item.key.xf);
-                                let quota = lazy_item_quota(item.score, 80.0, 1, 16);
+                                let quota = if entry.fills.len() <= 256 {
+                                    entry.fills.len()
+                                } else {
+                                    lazy_item_quota(item.score, 80.0, 1, 16)
+                                };
                                 let mut item_drawn = 0usize;
                                 for fill in &entry.fills {
                                     if item_drawn >= quota {
@@ -1857,7 +3573,7 @@ impl eframe::App for CadviewApp {
                                         || wb[0] > vis_maxx
                                         || wb[3] < vis_miny
                                         || wb[1] > vis_maxy
-                                        || !self.layer_visible(fill.layer)
+                                        || !layer_visible(fill.layer)
                                     {
                                         continue;
                                     }
@@ -1867,6 +3583,7 @@ impl eframe::App for CadviewApp {
                                         .map(|lp| lp.iter().map(|p| xf.apply(*p)).collect())
                                         .collect();
                                     let world_fill = flatten::FlatFill {
+                                        handle: fill.handle,
                                         layer: fill.layer,
                                         color: fill.color,
                                         bbox: wb,
@@ -1877,7 +3594,7 @@ impl eframe::App for CadviewApp {
                                         center,
                                         &view,
                                         &world_fill,
-                                        self.dark,
+                                        dark,
                                         &rgb_of,
                                     ) {
                                         item_drawn += 1;
@@ -1887,66 +3604,99 @@ impl eframe::App for CadviewApp {
                         }
                     }
 
-                    // 折线（BVH 视口分块查询：视口外的块和项直接跳过，不参与投影）
-                    // 按固定世界瓦片收集候选：每片配额固定，平移时同一瓦片内的
-                    // 选中图元集合不随其它瓦片进出而改变，避免图元闪现/消失。
+                    // 折线（固定世界瓦片候选缓存：同一缩放/图层下平移时复用已排序瓦片，
+                    // 只查询新进入视口的瓦片，不再每帧全视口扫描 + 排序）。
                     let tile_world = (RENDER_TILE_PX / view.scale.max(1e-12)).max(1e-9);
-                    let mut poly_tiles: HashMap<(i64, i64), Vec<(f32, u32)>> = HashMap::new();
-                    let mut poly_scanned = 0usize;
-                    flat.poly_bvh.for_each_in_where(
-                        vis_bbox,
-                        |b| {
-                            ((b[2] - b[0]) * view.scale)
-                                .max((b[3] - b[1]) * view.scale)
-                                >= min_poly_px
-                        },
-                        |idx| {
-                            if poly_scanned >= 200_000 {
-                                return;
+                    let scale_bits = view.scale.to_bits();
+                    if doc.tile_scale != scale_bits || doc.tile_layers != cache_key.layers_hash {
+                        doc.poly_tile_cache.clear();
+                        doc.text_tile_cache.clear();
+                        doc.tile_scale = scale_bits;
+                        doc.tile_layers = cache_key.layers_hash;
+                    }
+                    if doc.poly_tile_cache.len() > 4096 {
+                        doc.poly_tile_cache.clear();
+                    }
+                    if doc.text_tile_cache.len() > 4096 {
+                        doc.text_tile_cache.clear();
+                    }
+                    let tx0 = (vis_minx / tile_world).floor() as i64;
+                    let tx1 = (vis_maxx / tile_world).floor() as i64;
+                    let ty0 = (vis_miny / tile_world).floor() as i64;
+                    let ty1 = (vis_maxy / tile_world).floor() as i64;
+                    let mut tile_keys: Vec<(i64, i64)> = Vec::new();
+                    let cols = tx1.saturating_sub(tx0).saturating_add(1);
+                    let rows = ty1.saturating_sub(ty0).saturating_add(1);
+                    if cols.saturating_mul(rows) <= 4096 {
+                        for ty in ty0..=ty1 {
+                            for tx in tx0..=tx1 {
+                                tile_keys.push((tx, ty));
                             }
-                            poly_scanned += 1;
-                            let pl = &flat.polylines[idx];
-                            if !self.layer_visible(pl.layer)
-                                || pl.bbox[2] < vis_minx
-                                || pl.bbox[0] > vis_maxx
-                                || pl.bbox[3] < vis_miny
-                                || pl.bbox[1] > vis_maxy
-                            {
-                                return;
-                            }
-                            let screen_w = (pl.bbox[2] - pl.bbox[0]) * view.scale;
-                            let screen_h = (pl.bbox[3] - pl.bbox[1]) * view.scale;
-                            let score = screen_w.max(screen_h);
-                            if score < min_poly_px {
-                                return;
-                            }
-                            let tcx = (pl.bbox[0] + pl.bbox[2]) * 0.5;
-                            let tcy = (pl.bbox[1] + pl.bbox[3]) * 0.5;
-                            let key = (
-                                (tcx / tile_world).floor() as i64,
-                                (tcy / tile_world).floor() as i64,
-                            );
-                            poly_tiles
-                                .entry(key)
-                                .or_default()
-                                .push((score as f32, idx as u32));
-                        },
-                    );
+                        }
+                    }
                     let mut poly_candidates: Vec<(f32, u32)> = Vec::new();
-                    let mut tile_keys: Vec<(i64, i64)> = poly_tiles.keys().copied().collect();
-                    tile_keys.sort_unstable();
-                    for key in tile_keys {
-                        let mut bucket = poly_tiles.remove(&key).unwrap_or_default();
-                        if bucket.len() > POLY_TILE_QUOTA {
-                            bucket.select_nth_unstable_by(POLY_TILE_QUOTA, |a, b| {
+                    let mut poly_seen: HashSet<u32> = HashSet::new();
+                    for key in &tile_keys {
+                        if !doc.poly_tile_cache.contains_key(key) {
+                            let mut bucket: Vec<(f32, u32)> = Vec::new();
+                            let mut scanned = 0usize;
+                            let tminx = key.0 as f64 * tile_world;
+                            let tminy = key.1 as f64 * tile_world;
+                            let q = [tminx, tminy, tminx + tile_world, tminy + tile_world];
+                            flat.poly_bvh.for_each_in_where(
+                                q,
+                                |b| {
+                                    ((b[2] - b[0]) * view.scale)
+                                        .max((b[3] - b[1]) * view.scale)
+                                        >= min_poly_px
+                                },
+                                |idx| {
+                                    if scanned >= 50_000 {
+                                        return;
+                                    }
+                                    scanned += 1;
+                                    let pl = &flat.polylines[idx];
+                                    if !layer_visible(pl.layer) {
+                                        return;
+                                    }
+                                    let score = ((pl.bbox[2] - pl.bbox[0]) * view.scale)
+                                        .max((pl.bbox[3] - pl.bbox[1]) * view.scale);
+                                    if score < min_poly_px {
+                                        return;
+                                    }
+                                    let tcx = (pl.bbox[0] + pl.bbox[2]) * 0.5;
+                                    let tcy = (pl.bbox[1] + pl.bbox[3]) * 0.5;
+                                    let center_key = (
+                                        (tcx / tile_world).floor() as i64,
+                                        (tcy / tile_world).floor() as i64,
+                                    );
+                                    // 普通图元只归中心瓦片（保持每片配额稳定）；
+                                    // 跨越多个瓦片的大图元（大于 384px）在覆盖到的每个瓦片都保留，
+                                    // 避免中心在视口外时整条线消失。
+                                    if center_key != *key && score <= RENDER_TILE_PX {
+                                        return;
+                                    }
+                                    bucket.push((score as f32, idx as u32));
+                                },
+                            );
+                            if bucket.len() > POLY_TILE_QUOTA {
+                                bucket.select_nth_unstable_by(POLY_TILE_QUOTA, |a, b| {
+                                    b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
+                                });
+                                bucket.truncate(POLY_TILE_QUOTA);
+                            }
+                            bucket.sort_unstable_by(|a, b| {
                                 b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
                             });
-                            bucket.truncate(POLY_TILE_QUOTA);
+                            doc.poly_tile_cache.insert(*key, bucket);
                         }
-                        bucket.sort_unstable_by(|a, b| {
-                            b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
-                        });
-                        poly_candidates.extend(bucket);
+                        if let Some(bucket) = doc.poly_tile_cache.get(key) {
+                            for &(score, idx) in bucket {
+                                if poly_seen.insert(idx) {
+                                    poly_candidates.push((score, idx));
+                                }
+                            }
+                        }
                     }
                     let mut screen_scratch: Vec<Pos2> = Vec::with_capacity(64);
                     for (_, idx) in poly_candidates {
@@ -1959,22 +3709,28 @@ impl eframe::App for CadviewApp {
                             cull,
                             scene,
                             pl,
-                            &|l| self.layer_visible(l),
-                            &|l, c| self.layer_color(scene, l, c),
+                            &layer_visible,
+                            &|l, c| {
+                                let rgb = rgb_of(l, c);
+                                adapt_color(rgb, dark)
+                            },
                         );
                     }
 
-                    // 惰性块几何折线（本地几何 + 实例变换；按实例屏幕尺寸固定配额）
+                    // 惰性块几何折线与点（本地几何 + 实例变换；按实例屏幕尺寸固定配额）
                     if !lazy_items.is_empty() {
                         if let Some(lazy) = &flat.lazy {
                             let cache = lazy.local_cache.borrow();
                             for item in &lazy_items {
-                                let part = if item.key.part == 1 { 1u8 } else { 0u8 };
-                                let Some(entry) = cache.get(&(item.key.block, part)) else {
+                                                                let Some(entry) = cache.get(&item.key.cache_key()) else {
                                     continue;
                                 };
                                 let xf = flatten::xf_from_bits(&item.key.xf);
-                                let quota = lazy_item_quota(item.score, 20.0, 2, 64);
+                                let quota = if entry.polylines.len() <= 512 {
+                                    entry.polylines.len()
+                                } else {
+                                    lazy_item_quota(item.score, 20.0, 2, 64)
+                                };
                                 let max_scan = (quota * 8).max(32).min(entry.polylines.len());
                                 let mut item_drawn = 0usize;
                                 for pl in entry.polylines.iter().take(max_scan) {
@@ -2003,8 +3759,11 @@ impl eframe::App for CadviewApp {
                                         scene,
                                         pl,
                                         &xf,
-                                        &|l| self.layer_visible(l),
-                                        &|l, c| self.layer_color(scene, l, c),
+                                        &layer_visible,
+                                        &|l, c| {
+                                            let rgb = rgb_of(l, c);
+                                            adapt_color(rgb, dark)
+                                        },
                                     ) {
                                         item_drawn += 1;
                                     }
@@ -2012,16 +3771,18 @@ impl eframe::App for CadviewApp {
                             }
                         }
 
-                        // 惰性块几何中的点（本地几何 + 实例变换）
                         if let Some(lazy) = &flat.lazy {
                             let cache = lazy.local_cache.borrow();
                             for item in &lazy_items {
-                                let part = if item.key.part == 1 { 1u8 } else { 0u8 };
-                                let Some(entry) = cache.get(&(item.key.block, part)) else {
+                                                                let Some(entry) = cache.get(&item.key.cache_key()) else {
                                     continue;
                                 };
                                 let xf = flatten::xf_from_bits(&item.key.xf);
-                                let quota = lazy_item_quota(item.score, 80.0, 1, 16);
+                                let quota = if entry.points.len() <= 256 {
+                                    entry.points.len()
+                                } else {
+                                    lazy_item_quota(item.score, 80.0, 1, 16)
+                                };
                                 let mut item_drawn = 0usize;
                                 for pt in &entry.points {
                                     if item_drawn >= quota {
@@ -2032,7 +3793,7 @@ impl eframe::App for CadviewApp {
                                         || world[0] > vis_maxx
                                         || world[1] < vis_miny
                                         || world[1] > vis_maxy
-                                        || !self.layer_visible(pt.layer)
+                                        || !layer_visible(pt.layer)
                                     {
                                         continue;
                                     }
@@ -2040,7 +3801,8 @@ impl eframe::App for CadviewApp {
                                     let p = center + Vec2::new(s[0], s[1]);
                                     if rect.expand(8.0).contains(p) {
                                         item_drawn += 1;
-                                        let color = self.layer_color(scene, pt.layer, pt.color);
+                                        let color =
+                                            adapt_color(rgb_of(pt.layer, pt.color), dark);
                                         shapes.push(egui::Shape::line_segment(
                                             [p - Vec2::new(4.0, 0.0), p + Vec2::new(4.0, 0.0)],
                                             Stroke::new(1.0, color),
@@ -2055,14 +3817,14 @@ impl eframe::App for CadviewApp {
                         }
                     }
 
-                    // 点（视口内 + 每帧数量预算）
+                    // 点（视口内 + 数量预算）
                     let mut drawn_points = 0usize;
                     flat.point_bvh.for_each_in_until(vis_bbox, |idx| {
                         if drawn_points >= max_points {
                             return false;
                         }
                         let pt = &flat.points[idx];
-                        if !self.layer_visible(pt.layer)
+                        if !layer_visible(pt.layer)
                             || pt.at[0] < vis_minx
                             || pt.at[0] > vis_maxx
                             || pt.at[1] < vis_miny
@@ -2074,7 +3836,7 @@ impl eframe::App for CadviewApp {
                         let p = center + Vec2::new(s[0], s[1]);
                         if rect.expand(8.0).contains(p) {
                             drawn_points += 1;
-                            let color = self.layer_color(scene, pt.layer, pt.color);
+                            let color = adapt_color(rgb_of(pt.layer, pt.color), dark);
                             shapes.push(egui::Shape::line_segment(
                                 [p - Vec2::new(4.0, 0.0), p + Vec2::new(4.0, 0.0)],
                                 Stroke::new(1.0, color),
@@ -2087,94 +3849,148 @@ impl eframe::App for CadviewApp {
                         true
                     });
 
-                    // 文字（BVH 视口分块 + 最小可读字号 + 每帧预算）
+                    // 文字（固定世界瓦片候选缓存 + 最小可读字号 + 瓦片配额）
                     let min_text_px = if flat.texts.len() >= 200_000 { 12.0 } else { 5.0 };
-                    // 文字同样按固定屏幕瓦片限额，避免平移时标签成批闪烁。
-                    let mut text_tiles: HashMap<(i64, i64), Vec<(f32, u32)>> = HashMap::new();
-                    let mut text_scanned = 0usize;
-                    flat.text_bvh.for_each_in_where(
-                        vis_bbox,
-                        |b| (b[3] - b[1]) * view.scale >= min_text_px * 2.0,
-                        |idx| {
-                            if text_scanned >= 200_000 {
-                                return;
-                            }
-                            text_scanned += 1;
-                            let ft = &flat.texts[idx];
-                            if !self.layer_visible(ft.layer)
-                                || ft.bbox[2] < vis_minx
-                                || ft.bbox[0] > vis_maxx
-                                || ft.bbox[3] < vis_miny
-                                || ft.bbox[1] > vis_maxy
-                            {
-                                return;
-                            }
-                            let size_px = ft.text.height.abs() * view.scale;
-                            if !(size_px >= min_text_px) {
-                                return;
-                            }
-                            let key = (
-                                (ft.text.at[0] / tile_world).floor() as i64,
-                                (ft.text.at[1] / tile_world).floor() as i64,
-                            );
-                            text_tiles
-                                .entry(key)
-                                .or_default()
-                                .push((size_px as f32, idx as u32));
-                        },
-                    );
                     let mut text_candidates: Vec<(f32, u32)> = Vec::new();
-                    let mut text_keys: Vec<(i64, i64)> = text_tiles.keys().copied().collect();
-                    text_keys.sort_unstable();
-                    for key in text_keys {
-                        let mut bucket = text_tiles.remove(&key).unwrap_or_default();
-                        if bucket.len() > TEXT_TILE_QUOTA {
-                            bucket.select_nth_unstable_by(TEXT_TILE_QUOTA, |a, b| {
+                    let mut text_seen: HashSet<u32> = HashSet::new();
+                    for key in &tile_keys {
+                        if !doc.text_tile_cache.contains_key(key) {
+                            let mut bucket: Vec<(f32, u32)> = Vec::new();
+                            let mut scanned = 0usize;
+                            let tminx = key.0 as f64 * tile_world;
+                            let tminy = key.1 as f64 * tile_world;
+                            let q = [tminx, tminy, tminx + tile_world, tminy + tile_world];
+                            flat.text_bvh.for_each_in_where(
+                                q,
+                                |b| (b[3] - b[1]) * view.scale >= min_text_px * 2.0,
+                                |idx| {
+                                    if scanned >= 50_000 {
+                                        return;
+                                    }
+                                    scanned += 1;
+                                    let ft = &flat.texts[idx];
+                                    if !layer_visible(ft.layer) {
+                                        return;
+                                    }
+                                    if (ft.bbox[3] - ft.bbox[1]) * view.scale
+                                        < min_text_px * 2.0
+                                    {
+                                        return;
+                                    }
+                                    let size_px = ft.text.height.abs() * view.scale;
+                                    if !(size_px >= min_text_px) {
+                                        return;
+                                    }
+                                    let center_key = (
+                                        (ft.text.at[0] / tile_world).floor() as i64,
+                                        (ft.text.at[1] / tile_world).floor() as i64,
+                                    );
+                                    if center_key != *key
+                                        && (size_px as f32) <= RENDER_TILE_PX as f32
+                                    {
+                                        return;
+                                    }
+                                    bucket.push((size_px as f32, idx as u32));
+                                },
+                            );
+                            if bucket.len() > TEXT_TILE_QUOTA {
+                                bucket.select_nth_unstable_by(TEXT_TILE_QUOTA, |a, b| {
+                                    b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
+                                });
+                                bucket.truncate(TEXT_TILE_QUOTA);
+                            }
+                            bucket.sort_unstable_by(|a, b| {
                                 b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
                             });
-                            bucket.truncate(TEXT_TILE_QUOTA);
+                            doc.text_tile_cache.insert(*key, bucket);
                         }
-                        bucket.sort_unstable_by(|a, b| {
-                            b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
-                        });
-                        text_candidates.extend(bucket);
+                        if let Some(bucket) = doc.text_tile_cache.get(key) {
+                            for &(size, idx) in bucket {
+                                if text_seen.insert(idx) {
+                                    text_candidates.push((size, idx));
+                                }
+                            }
+                        }
                     }
                     for (_, idx) in text_candidates {
                         let ft = &flat.texts[idx as usize];
-                        let color = self.layer_color(scene, ft.layer, ft.color);
+                        let color = adapt_color(rgb_of(ft.layer, ft.color), dark);
                         if let Some(shape) =
                             text_shape(&clip_painter, center, &view, &ft.text, color, min_text_px)
                         {
                             shapes.push(shape);
                         }
                     }
-                    self.frame_cache = Some(FrameCache {
+                    doc.frame_cache = Some(FrameCache {
                         key: cache_key,
                         shapes,
                     });
                 }
-                if let Some(cache) = &self.frame_cache {
+                if let Some(cache) = &doc.frame_cache {
                     for shape in &cache.shapes {
                         clip_painter.add(shape.clone());
                     }
                 }
+                // 图纸空间：视口内按视图中心/高度投影显示模型空间内容（裁剪到视口框）。
+                if doc.layout.is_some() && !flat.viewports.is_empty() {
+                    if let Some(model_flat) = doc.model_flat.as_ref() {
+                        draw_layout_viewports(
+                            &clip_painter,
+                            center,
+                            &view,
+                            rect,
+                            scene,
+                            model_flat,
+                            &flat.viewports,
+                            dark,
+                            &layer_visible,
+                            &rgb_of,
+                        );
+                    }
+                }
+                if let Some(sel) = doc.selected {
+                    let lname = scene
+                        .layers
+                        .get(sel.layer as usize)
+                        .map(|l| l.name.clone())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| format!("图层 {}", sel.layer));
+                    let sel_label = format!("已选{} · {}", sel.kind_label(), lname);
+                    markup::draw_selection(
+                        &clip_painter,
+                        center,
+                        &view,
+                        flat,
+                        sel,
+                        Some(&sel_label),
+                    );
+                }
+                markup::draw_annotations(
+                    &clip_painter,
+                    center,
+                    &view,
+                    rect,
+                    &doc.annotations,
+                    ui.visuals().error_fg_color,
+                );
                 if fast_render {
                     ctx.request_repaint_after(std::time::Duration::from_millis(120));
                 }
 
                 // 查找命中高亮：只通过文字 BVH 查询视口内块，视口外命中完全不参与计算
                 let hl_limit = 200usize;
-                if !self.search_hit_set.is_empty() {
-                    let current_idx = self
+                if !doc.search_hit_set.is_empty() {
+                    let current_idx = doc
                         .search_hits
-                        .get(self.search_current)
+                        .get(doc.search_current)
                         .map(|h| h.text_index);
                     let mut hl_drawn = 0usize;
+                    let search_hit_set = &doc.search_hit_set;
                     flat.text_bvh.for_each_in_until(vis_bbox, |idx| {
                         if hl_drawn >= hl_limit {
                             return false;
                         }
-                        if !self.search_hit_set.contains(&idx) {
+                        if !search_hit_set.contains(&idx) {
                             return true;
                         }
                         let t = &flat.texts[idx].text;
@@ -2223,21 +4039,30 @@ impl eframe::App for CadviewApp {
                     });
                 }
 
-                // 测量：已定点、橡皮筋预览、吸附标记与读数
-                if !self.measure_pts.is_empty() || snap_pt.is_some() {
+                // 测量/标注预览：已定点、橡皮筋预览、吸附标记与实时读数
+                if !doc.measure_pts.is_empty() || snap_pt.is_some() || doc.note_at.is_some() {
                     let accent = ui.visuals().selection.bg_fill;
                     let err_col = ui.visuals().error_fg_color;
-                    let pts: Vec<Pos2> = self
-                        .measure_pts
-                        .iter()
-                        .map(|w| {
-                            let s = view.world_to_screen(*w);
-                            center + Vec2::new(s[0], s[1])
-                        })
-                        .collect();
+                    let to_screen = |w: [f64; 2]| -> Pos2 {
+                        let s = view.world_to_screen(w);
+                        center + Vec2::new(s[0], s[1])
+                    };
+                    let pts: Vec<Pos2> =
+                        doc.measure_pts.iter().map(|w| to_screen(*w)).collect();
+                    if let Some(np) = doc.note_at {
+                        let p = to_screen(np);
+                        clip_painter.circle_stroke(p, 6.0, Stroke::new(1.5, err_col));
+                        clip_painter.line_segment(
+                            [p - Vec2::new(9.0, 0.0), p + Vec2::new(9.0, 0.0)],
+                            Stroke::new(1.0, err_col),
+                        );
+                        clip_painter.line_segment(
+                            [p - Vec2::new(0.0, 9.0), p + Vec2::new(0.0, 9.0)],
+                            Stroke::new(1.0, err_col),
+                        );
+                    }
                     if let Some(snap) = snap_pt {
-                        let s = view.world_to_screen(snap);
-                        let sp = center + Vec2::new(s[0], s[1]);
+                        let sp = to_screen(snap);
                         clip_painter.rect_stroke(
                             Rect::from_center_size(sp, egui::vec2(10.0, 10.0)),
                             1.0,
@@ -2246,91 +4071,188 @@ impl eframe::App for CadviewApp {
                         );
                     }
                     let target = snap_pt.or(hover_world);
-                    if self.measure_kind == 1 {
-                        if let (Some(&first), Some(t)) = (self.measure_pts.first(), target) {
-                            let s0 = view.world_to_screen(first);
-                            let p0 = center + Vec2::new(s0[0], s0[1]);
-                            let s1 = view.world_to_screen(t);
-                            let p1 = center + Vec2::new(s1[0], s1[1]);
-                            clip_painter.extend(egui::Shape::dashed_line(
-                                &[p0, p1],
-                                Stroke::new(1.0, accent),
-                                4.0,
-                                4.0,
-                            ));
+                    let target_pos = target.map(&to_screen);
+                    let dashed = |a: Pos2, b: Pos2, p: &egui::Painter| {
+                        p.extend(egui::Shape::dashed_line(
+                            &[a, b],
+                            Stroke::new(1.0, accent),
+                            4.0,
+                            4.0,
+                        ));
+                    };
+                    match doc.measure_kind {
+                        1 => {
+                            if let (Some(&first), Some(tp)) = (pts.first(), target_pos) {
+                                dashed(first, tp, &clip_painter);
+                            }
+                            if pts.len() == 2 {
+                                clip_painter.line_segment(
+                                    [pts[0], pts[1]],
+                                    Stroke::new(1.5, err_col),
+                                );
+                                let d = cv_measure::distance(
+                                    doc.measure_pts[0],
+                                    doc.measure_pts[1],
+                                );
+                                let (delta, ang) = cv_measure::delta_and_angle(
+                                    doc.measure_pts[0],
+                                    doc.measure_pts[1],
+                                );
+                                let mid = Pos2::new(
+                                    (pts[0].x + pts[1].x) / 2.0,
+                                    (pts[0].y + pts[1].y) / 2.0,
+                                );
+                                clip_painter.text(
+                                    mid + Vec2::new(6.0, -6.0),
+                                    egui::Align2::LEFT_BOTTOM,
+                                    format!(
+                                        "{d:.3}  ΔX {:.3}  ΔY {:.3}  {:.1}°",
+                                        delta[0],
+                                        delta[1],
+                                        ang.to_degrees()
+                                    ),
+                                    FontId::proportional(13.0),
+                                    err_col,
+                                );
+                            }
                         }
-                        if pts.len() == 2 {
-                            clip_painter
-                                .line_segment([pts[0], pts[1]], Stroke::new(1.5, err_col));
-                            let d = cv_measure::distance(self.measure_pts[0], self.measure_pts[1]);
-                            let (delta, ang) = cv_measure::delta_and_angle(
-                                self.measure_pts[0],
-                                self.measure_pts[1],
-                            );
-                            let mid = Pos2::new(
-                                (pts[0].x + pts[1].x) / 2.0,
-                                (pts[0].y + pts[1].y) / 2.0,
-                            );
-                            clip_painter.text(
-                                mid + Vec2::new(6.0, -6.0),
-                                egui::Align2::LEFT_BOTTOM,
-                                format!(
-                                    "{d:.3}  ΔX {:.3}  ΔY {:.3}  {:.1}°",
-                                    delta[0],
-                                    delta[1],
-                                    ang.to_degrees()
-                                ),
-                                FontId::proportional(13.0),
-                                err_col,
-                            );
+                        2 => {
+                            if pts.len() >= 2 {
+                                clip_painter.add(egui::Shape::line(
+                                    pts.clone(),
+                                    Stroke::new(1.5, err_col),
+                                ));
+                            }
+                            if pts.len() >= 3 {
+                                clip_painter.line_segment(
+                                    [pts[pts.len() - 1], pts[0]],
+                                    Stroke::new(1.0, accent),
+                                );
+                            }
+                            if let (Some(&last), Some(tp)) = (pts.last(), target_pos) {
+                                dashed(last, tp, &clip_painter);
+                            }
+                            if doc.measure_pts.len() >= 3 {
+                                let len =
+                                    cv_measure::polyline_length(&doc.measure_pts, true);
+                                let area = cv_measure::polygon_area(&doc.measure_pts);
+                                let c = cv_measure::polygon_centroid(&doc.measure_pts);
+                                clip_painter.text(
+                                    to_screen(c),
+                                    egui::Align2::CENTER_CENTER,
+                                    format!("周长 {len:.3}\n面积 {area:.3}"),
+                                    FontId::proportional(13.0),
+                                    err_col,
+                                );
+                            }
                         }
-                    } else if self.measure_kind == 2 {
-                        // 面积/周长：已定折线 + 闭合边 + 到最后一点的虚线
-                        if pts.len() >= 2 {
-                            clip_painter.add(egui::Shape::line(
-                                pts.clone(),
-                                Stroke::new(1.5, err_col),
-                            ));
+                        3 => {
+                            if pts.len() == 1 {
+                                if let Some(tp) = target_pos {
+                                    dashed(pts[0], tp, &clip_painter);
+                                }
+                            } else if pts.len() >= 2 {
+                                clip_painter.line_segment(
+                                    [pts[0], pts[1]],
+                                    Stroke::new(1.5, err_col),
+                                );
+                                if let Some(tp) = target_pos {
+                                    dashed(pts[1], tp, &clip_painter);
+                                    let w3 = target.unwrap_or(doc.measure_pts[1]);
+                                    let deg =
+                                        cv_measure::angle_deg(doc.measure_pts[0], doc.measure_pts[1], w3);
+                                    clip_painter.text(
+                                        pts[1] + Vec2::new(12.0, -12.0),
+                                        egui::Align2::LEFT_BOTTOM,
+                                        format!("{deg:.2}°"),
+                                        FontId::proportional(13.0),
+                                        err_col,
+                                    );
+                                }
+                            }
                         }
-                        if pts.len() >= 3 {
-                            clip_painter.line_segment(
-                                [pts[pts.len() - 1], pts[0]],
-                                Stroke::new(1.0, accent),
-                            );
+                        4 => {
+                            if pts.len() == 1 {
+                                if let Some(tp) = target_pos {
+                                    dashed(pts[0], tp, &clip_painter);
+                                }
+                            } else if pts.len() >= 2 {
+                                clip_painter.line_segment(
+                                    [pts[0], pts[1]],
+                                    Stroke::new(1.5, err_col),
+                                );
+                                if let Some(tp) = target_pos {
+                                    dashed(pts[1], tp, &clip_painter);
+                                    let w3 = target.unwrap_or(doc.measure_pts[1]);
+                                    if let Some((c, r)) = cv_measure::circumcircle(
+                                        doc.measure_pts[0],
+                                        doc.measure_pts[1],
+                                        w3,
+                                    ) {
+                                        let cpos = to_screen(c);
+                                        let rpx = (r * view.scale) as f32;
+                                        if rpx.is_finite() && rpx > 0.5 && rpx < 100_000.0 {
+                                            let mut ring = Vec::with_capacity(65);
+                                            for i in 0..=64 {
+                                                let a = std::f64::consts::TAU * i as f64 / 64.0;
+                                                ring.push(to_screen([
+                                                    c[0] + r * a.cos(),
+                                                    c[1] + r * a.sin(),
+                                                ]));
+                                            }
+                                            clip_painter.add(egui::Shape::line(
+                                                ring,
+                                                Stroke::new(1.2, err_col),
+                                            ));
+                                        }
+                                        clip_painter.text(
+                                            cpos + Vec2::new(8.0, -8.0),
+                                            egui::Align2::LEFT_BOTTOM,
+                                            format!("R {r:.3}  Ø {:.3}", r * 2.0),
+                                            FontId::proportional(13.0),
+                                            err_col,
+                                        );
+                                    }
+                                }
+                            }
                         }
-                        if let (Some(&last_w), Some(t)) = (self.measure_pts.last(), target) {
-                            let s0 = view.world_to_screen(last_w);
-                            let p0 = center + Vec2::new(s0[0], s0[1]);
-                            let s1 = view.world_to_screen(t);
-                            let p1 = center + Vec2::new(s1[0], s1[1]);
-                            clip_painter.extend(egui::Shape::dashed_line(
-                                &[p0, p1],
-                                Stroke::new(1.0, accent),
-                                4.0,
-                                4.0,
-                            ));
+                        5 => {
+                            if pts.len() >= 2 {
+                                clip_painter.add(egui::Shape::line(
+                                    pts.clone(),
+                                    Stroke::new(1.5, err_col),
+                                ));
+                            }
+                            if let (Some(&last), Some(tp)) = (pts.last(), target_pos) {
+                                dashed(last, tp, &clip_painter);
+                            }
+                            if let Some(tp) = target_pos {
+                                let mut total = cv_measure::polyline_length(
+                                    &doc.measure_pts,
+                                    false,
+                                );
+                                if let Some(&last_w) = doc.measure_pts.last() {
+                                    total += cv_measure::distance(last_w, target.unwrap());
+                                }
+                                clip_painter.text(
+                                    tp + Vec2::new(8.0, -8.0),
+                                    egui::Align2::LEFT_BOTTOM,
+                                    format!("总长 {total:.3}"),
+                                    FontId::proportional(13.0),
+                                    err_col,
+                                );
+                            }
                         }
-                        if self.measure_pts.len() >= 3 {
-                            let len = cv_measure::polyline_length(&self.measure_pts, true);
-                            let area = cv_measure::polygon_area(&self.measure_pts);
-                            let c = cv_measure::polygon_centroid(&self.measure_pts);
-                            let s = view.world_to_screen(c);
-                            let p = center + Vec2::new(s[0], s[1]);
-                            clip_painter.text(
-                                p,
-                                egui::Align2::CENTER_CENTER,
-                                format!("周长 {len:.3}\n面积 {area:.3}"),
-                                FontId::proportional(13.0),
-                                err_col,
-                            );
-                        }
+                        _ => {}
                     }
                     for p in &pts {
                         clip_painter.circle_filled(*p, 3.0, accent);
                     }
                 }
             } else {
-                let msg = if self.loading {
+                let msg = if let Some(err) = &doc.error {
+                    err.as_str()
+                } else if doc.loading {
                     "正在解析图纸…"
                 } else {
                     "点击「打开」或把 DWG/DXF 拖进窗口"
@@ -2343,97 +4265,371 @@ impl eframe::App for CadviewApp {
                     ui.visuals().weak_text_color(),
                 );
             }
-        });
 
-        // ===== 关于窗口 =====
-        if self.about_open {
-            let mut open = true;
-            egui::Window::new("帮助与关于 KURISUcad")
-                .open(&mut open)
+            // 窗口框选提示与拖拽矩形（PDF 导出窗口）
+            if picking_window {
+                if let Some(start) = pick_start_local {
+                    if let Some(cur) = response.interact_pointer_pos() {
+                        let min = Pos2::new(start.x.min(cur.x), start.y.min(cur.y));
+                        let max = Pos2::new(start.x.max(cur.x), start.y.max(cur.y));
+                        let br = Rect::from_min_max(min, max);
+                        let accent = Color32::from_rgb(255, 104, 0);
+                        painter.rect_filled(
+                            br,
+                            0.0,
+                            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 28),
+                        );
+                        painter.rect_stroke(
+                            br,
+                            0.0,
+                            Stroke::new(1.8, accent),
+                            egui::StrokeKind::Middle,
+                        );
+                    }
+                }
+                let hint = Rect::from_center_size(
+                    Pos2::new(rect.center().x, rect.top() + 28.0),
+                    egui::vec2(470.0, 28.0),
+                );
+                painter.rect_filled(
+                    hint,
+                    4.0,
+                    Color32::from_rgba_unmultiplied(20, 20, 20, 190),
+                );
+                painter.text(
+                    hint.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "在画布上拖动框选 PDF 导出窗口（松开确定，Esc / 右键取消）",
+                    FontId::proportional(13.0),
+                    Color32::WHITE,
+                );
+            }
+        });
+        self.canvas_rect = new_canvas_rect;
+        self.view_pdf_pick_start = pick_start_local;
+        if let Some(bbox) = pick_done {
+            self.view_pdf_window = Some(bbox);
+            self.view_pdf_scope = pdf_export::ViewPdfScope::Window;
+            self.view_pdf_picking = false;
+            self.view_pdf_pick_start = None;
+            self.view_pdf_open = true;
+            if let Some(doc) = self.active_mut() {
+                doc.status = format!(
+                    "已选择 PDF 导出窗口：{:.1} × {:.1} 单位",
+                    (bbox[2] - bbox[0]).abs(),
+                    (bbox[3] - bbox[1]).abs()
+                );
+            }
+        }
+        if pick_cancel_click {
+            self.view_pdf_picking = false;
+            self.view_pdf_pick_start = None;
+            self.view_pdf_open = true;
+            if let Some(doc) = self.active_mut() {
+                doc.status = String::from("已取消 PDF 导出窗口框选");
+            }
+        }
+        if let Some(w) = new_cursor_world {
+            self.cursor_world = w;
+        }
+        if let Some(c) = canvas_cmd {
+            self.run_cmd(c, &ctx);
+        }
+
+        // ===== 重叠对象选择菜单 =====
+        if let Some(doc) = self.tabs.get(self.active_tab) {
+            if let Some(pm) = doc.pick_menu.clone() {
+                let tab_id = doc.id;
+                let current_selected = doc.selected;
+                let mut chosen: Option<PickMenuItem> = None;
+                let menu_pos = pm.pos + egui::vec2(6.0, 6.0);
+                let area = egui::Area::new(egui::Id::unique(("pick_overlap_menu", tab_id)))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(menu_pos)
+                    .show(&ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_min_width(280.0);
+                            ui.set_max_width(460.0);
+                            ui.strong(format!(
+                                "此处有 {} 个重叠对象，选择要选中的对象：",
+                                pm.items.len()
+                            ));
+                            ui.separator();
+                            egui::ScrollArea::vertical()
+                                .max_height(300.0)
+                                .show(ui, |ui| {
+                                    for item in &pm.items {
+                                        let is_sel = current_selected == Some(item.sel);
+                                        let resp = ui
+                                            .selectable_label(is_sel, &item.label)
+                                            .on_hover_text("点击选中此对象并高亮显示");
+                                        if resp.clicked() {
+                                            chosen = Some(item.clone());
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            ui.separator();
+                            if ui.small_button("取消选择").clicked() {
+                                ui.close();
+                            }
+                        });
+                    });
+                let menu_rect = area.response.rect;
+                let pointer_clicked_outside = !pm.just_opened
+                    && ctx.input(|i| {
+                        i.pointer.any_click()
+                            && i.pointer
+                                .interact_pos()
+                                .map_or(true, |p| !menu_rect.contains(p))
+                    });
+                let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                if let Some(doc) = self.tabs.get_mut(self.active_tab) {
+                    if let Some(item) = chosen {
+                        doc.selected = Some(item.sel);
+                        doc.pick_menu = None;
+                        doc.status = format!("已选中：{}", item.label);
+                    } else if pointer_clicked_outside || esc {
+                        doc.pick_menu = None;
+                    } else if let Some(pm_mut) = doc.pick_menu.as_mut() {
+                        pm_mut.just_opened = false;
+                    }
+                }
+            }
+        }
+
+        // ===== 选中对象悬浮工具条 =====
+        self.selection_toolbar_ui(&ctx);
+        // ===== 当前视图/窗口 PDF 导出对话框 =====
+        self.view_pdf_dialog_ui(&ctx);
+
+        // ===== 文字标注输入窗口 =====
+        if self.active().and_then(|d| d.note_at).is_some() {
+            let active_note = self.active_tab;
+            let mut confirm = false;
+            let mut cancel = false;
+            egui::Window::new("添加文字标注")
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(&ctx, |ui| {
-                    ui.heading(APP_NAME);
-                    ui.label(format!("版本 {}", env!("CARGO_PKG_VERSION")));
-                    ui.label("绿色版 CAD 看图软件（DWG / DXF）");
-                    ui.separator();
-                    ui.strong("引擎");
-                    match &self.engine_info {
-                        Some(Ok(info)) => {
-                            ui.label(format!("{} @ {}", info.engine, info.commit));
-                            ui.label(format!("场景协议 schema {}", info.schema));
-                            ui.label(format!("支持版本：{}", info.versions.join(" ")));
-                            ui.label("AC1032 自 AutoCAD 2018 起沿用，覆盖 2018–2027+");
+                    ui.label("输入要放置到图纸上的标注文字：");
+                    if let Some(doc) = self.tabs.get_mut(active_note) {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut doc.note_input)
+                                .desired_width(280.0)
+                                .hint_text("例如：此处待深化 / 复核标高"),
+                        );
+                        resp.request_focus();
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            confirm = true;
                         }
-                        Some(Err(e)) => {
-                            ui.colored_label(ui.visuals().error_fg_color, format!("引擎自检失败：{e}"));
-                        }
-                        None => {
-                            ui.label("正在检查引擎…");
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            cancel = true;
                         }
                     }
-                    ui.separator();
-                    ui.strong("快捷键与操作");
-                    egui::Grid::new("help-keys")
-                        .num_columns(2)
-                        .striped(true)
+                    ui.horizontal(|ui| {
+                        if ui.button("添加").clicked() {
+                            confirm = true;
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if confirm {
+                if let Some(doc) = self.tabs.get_mut(active_note) {
+                    let txt = doc.note_input.trim().to_string();
+                    if !txt.is_empty() {
+                        if let Some(at) = doc.note_at.take() {
+                            doc.annotations.push(markup::Annotation {
+                                kind: markup::AnnotationKind::Text,
+                                pts: vec![at],
+                                text: txt.clone(),
+                                label_at: at,
+                            });
+                            doc.measure_text = format!("标注：{txt}");
+                            doc.status = format!("已添加文字标注：{txt}");
+                        }
+                        doc.note_input.clear();
+                    } else {
+                        doc.note_at = None;
+                    }
+                }
+            } else if cancel {
+                if let Some(doc) = self.tabs.get_mut(active_note) {
+                    doc.note_at = None;
+                    doc.note_input.clear();
+                }
+            }
+        }
+
+        // ===== 关于窗口 =====
+        if self.about_open {
+            let mut open = true;
+            let mut close_btn = false;
+            egui::Window::new("帮助与关于 KURISUcad")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(560.0)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(&ctx, |ui| {
+                    ui.set_max_width(560.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(460.0)
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            for (k, d) in [
-                                ("Ctrl+O", "打开图纸"),
-                                ("中键 / 空格+左键 / 右键 / H手型工具", "平移"),
-                                ("滚轮 / + -", "以光标为中心缩放"),
-                                ("左键拖出矩形", "框选缩放"),
-                                ("双击 / F / Home", "适应全图"),
-                                ("H", "手型平移工具（Esc 退出）"),
-                                ("M", "两点距离测量（端点吸附）"),
-                                ("工具栏 measure_area", "面积/周长测量"),
-                                ("Ctrl+F", "查找文字，上一个/下一个跳转"),
-                                ("Esc", "退出测量 / 手型工具"),
-                                ("F1", "本窗口"),
-                            ] {
-                                ui.label(k);
-                                ui.label(d);
-                                ui.end_row();
+                            ui.heading(APP_NAME);
+                            ui.label(format!("版本 {}", env!("CARGO_PKG_VERSION")));
+                            ui.label("绿色版 CAD 看图软件（DWG / DXF）");
+                            ui.separator();
+                            ui.strong("引擎");
+                            match &self.engine_info {
+                                Some(Ok(info)) => {
+                                    ui.label(format!("{} @ {}", info.engine, info.commit));
+                                    ui.label(format!("场景协议 schema {}", info.schema));
+                                    ui.label(format!("支持版本：{}", info.versions.join(" ")));
+                                    ui.label("AC1032 自 AutoCAD 2018 起沿用，覆盖 2018–2027+");
+                                }
+                                Some(Err(e)) => {
+                                    ui.colored_label(
+                                        ui.visuals().error_fg_color,
+                                        format!("引擎自检失败：{e}"),
+                                    );
+                                }
+                                None => {
+                                    ui.label("正在检查引擎…");
+                                }
                             }
+                            ui.separator();
+                            ui.strong("快捷键与操作");
+                            egui::Grid::new("help-keys")
+                                .num_columns(2)
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    for (k, d) in [
+                                        ("Ctrl+O", "打开图纸（多选时各开一个标签页）"),
+                                        ("Ctrl+W", "关闭当前标签页"),
+                                        ("Ctrl+Tab / Ctrl+Shift+Tab", "下一个 / 上一个标签页"),
+                                        ("Ctrl+N", "新建空白标签页"),
+                                        ("F5", "重新加载当前图纸"),
+                                        ("中键 / 空格+左键 / 右键拖动", "平移"),
+                                        ("H 手型工具 + 左键拖动", "平移视图（手型开启时左键不再框选缩放）"),
+                                        ("滚轮 / + - / Ctrl+=", "以光标为中心缩放"),
+                                        ("左键拖出矩形（非手型）", "框选缩放；单击对象亮橙高亮并操作所在图层"),
+                                        ("对象重叠时", "单击后弹出菜单选择要选中的对象"),
+                                        ("选中对象悬浮工具条", "隐藏此层 / 仅显示 / 灰显并标亮 / 清除选择"),
+                                        ("双击 / F / Home", "适应全图"),
+                                        ("左侧面板底部「模型 / 布局」", "切换模型空间与图纸空间布局；宽度不够时用下拉菜单"),
+                                        ("H", "手型平移工具（Esc 退出）"),
+                                        ("M", "两点距离测量（端点/中点/最近点吸附）"),
+                                        ("L", "连续长度（折线；双击完成）"),
+                                        ("A", "面积/周长测量（双击完成，右键退一点）"),
+                                        ("G", "三点角度测量（中间点为顶点）"),
+                                        ("R", "三点定圆测半径/直径/周长/面积"),
+                                        ("T", "文字标注"),
+                                        ("Ctrl+F / F3 / Shift+F3", "查找文字 / 下一个 / 上一个命中"),
+                                        ("Esc", "关闭帮助 / 退出工具或清除选择"),
+                                        ("F11", "切换全屏"),
+                                        ("右键菜单", "画布：选中图层显隐/标亮、测量、视图/导出；标签：关闭/重载/复制路径"),
+                                        ("导出当前视图/窗口 PDF", "工具栏打印机图标或「导出」菜单：可选当前视图/画布框选窗口、A0–A4 图幅、标准比例尺并自动检测适配"),
+                                        ("F1", "打开/关闭本窗口"),
+                                    ] {
+                                        ui.label(k);
+                                        ui.label(d);
+                                        ui.end_row();
+                                    }
+                                });
+                            ui.separator();
+                            ui.strong("图层显示样式");
+                            ui.label("拖动图层面板右边缘可调整宽度，布局栏宽度与面板同步；布局放不下时用下拉菜单。");
+                            ui.label("图层面板勾选显隐；单击对象后以亮橙色描边高亮，并在对象旁弹出悬浮工具条：隐藏此层 / 仅显示 / 灰显并标亮 / 清除选择。");
+                            ui.label("「灰显」为标准式样：未标亮图层显示为灰色，点击色块或“灰显并标亮”");
+                            ui.label("可指定感兴趣图层的标亮颜色。");
+                            ui.separator();
+                            ui.strong("天正 / 浩辰");
+                            ui.label("普通 DWG/DXF 直接打开；含天正对象时：有代理图形按只读预览显示，");
+                            ui.label("否则请在天正「图形导出」选 T3 格式后再看（见 docs\\tianzheng-haochen.md）。");
+                            ui.separator();
+                            ui.strong("运行信息");
+                            ui.label(format!("数据目录：{}", self.rt.data_dir.display()));
+                            ui.label("日志：data\\logs\\cadview-YYYYMMDD.log");
+                            ui.separator();
+                            ui.label("许可：go-cad Apache-2.0；Rust 依赖 MIT/Apache-2.0");
+                            ui.label("图标：Tabler / Lucide / Phosphor");
+                            ui.label("渲染后端：OpenGL (glow)，静态 CRT，不依赖 WebView2 / VC 运行库");
                         });
                     ui.separator();
-                    ui.strong("天正 / 浩辰");
-                    ui.label("普通 DWG/DXF 直接打开；含天正对象时：有代理图形按只读预览显示，");
-                    ui.label("否则请在天正「图形导出」选 T3 格式后再看（见 docs\\tianzheng-haochen.md）。");
-                    ui.separator();
-                    ui.strong("运行信息");
-                    ui.label(format!("数据目录：{}", self.rt.data_dir.display()));
-                    ui.label("日志：data\\logs\\cadview-YYYYMMDD.log");
-                    ui.separator();
-                    ui.label("许可：go-cad Apache-2.0；Rust 依赖 MIT/Apache-2.0");
-                    ui.label("图标：Tabler / Lucide / Phosphor");
-                    ui.label("渲染后端：OpenGL (glow)，静态 CRT，不依赖 WebView2 / VC 运行库");
+                    ui.horizontal(|ui| {
+                        if ui.button("关闭").clicked() {
+                            close_btn = true;
+                        }
+                        ui.label(egui::RichText::new("按 Esc 也可关闭").small().weak());
+                    });
                 });
-            if !open {
+            if !open || close_btn || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.about_open = false;
             }
         }
     }
 }
 
-impl CadviewApp {
-    fn layer_visible(&self, layer: u16) -> bool {
-        self.layers_visible
-            .get(layer as usize)
-            .copied()
-            .unwrap_or(true)
+/// 路径比较键：绝对化并统一大小写，Windows 下同一文件只开一个标签。
+fn path_key(p: &Path) -> String {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    abs.to_string_lossy()
+        .replace('/', "\\")
+        .to_lowercase()
+}
+
+/// 把视图对准某条文字：必要时放大到文字可读（高度约 16px）。
+fn focus_on_text(view: &mut View, t: &cv_core::Text) {
+    view.center = t.at;
+    if t.height > 0.0 {
+        let min_scale = (16.0 / t.height).min(1e6);
+        if view.scale < min_scale {
+            view.scale = min_scale;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_key_normalizes_case_and_separators() {
+        let a = path_key(Path::new("C:/Users/Example/Plan.DWG"));
+        let b = path_key(Path::new(r"c:\users\example\plan.dwg"));
+        assert_eq!(a, b);
+        assert!(!a.contains('/'));
     }
 
-    fn layer_color(&self, scene: &Scene, layer: u16, color: Option<[u8; 3]>) -> Color32 {
-        let rgb = color.unwrap_or_else(|| {
-            scene
-                .layers
-                .get(layer as usize)
-                .map(|l| l.color)
-                .unwrap_or([255, 255, 255])
-        });
-        adapt_color(rgb, self.dark)
+    #[test]
+    fn focus_on_text_zooms_only_when_needed() {
+        let mut view = View {
+            center: [0.0, 0.0],
+            scale: 2.0,
+        };
+        let t = Text {
+            handle: 0,
+            layer: 0,
+            text: String::new(),
+            at: [10.0, 20.0],
+            height: 1.0,
+            rotation: 0.0,
+            halign: 0,
+            valign: 0,
+            style: String::new(),
+        };
+        focus_on_text(&mut view, &t);
+        assert_eq!(view.center, [10.0, 20.0]);
+        assert!((view.scale - 16.0).abs() < 1e-9);
+        // 已足够大时不缩小
+        view.scale = 50.0;
+        focus_on_text(&mut view, &t);
+        assert_eq!(view.scale, 50.0);
     }
 }
 
@@ -2811,36 +5007,214 @@ fn emit_flat_polyline(
     true
 }
 
-/// 测量吸附：只在光标附近查询 BVH，避免遍历全图百万级候选点。
-fn find_snap(flat: &flatten::FlatScene, w: [f64; 2], tol: f64) -> Option<[f64; 2]> {
-    if !(tol > 0.0 && tol.is_finite()) {
-        return None;
+fn commit_measurement(doc: &mut TabState, kind: u8) {
+    match markup::make_measurement(kind, &doc.measure_pts) {
+        Some(ann) => {
+            doc.measure_text = ann.text.replace('\n', "  ");
+            doc.annotations.push(ann);
+            doc.status = String::from("已添加标注");
+        }
+        None if kind == 4 && doc.measure_pts.len() >= 3 => {
+            doc.measure_text = String::from("三点共线，无法确定圆");
+            doc.status = String::from("半径测量失败：三点共线");
+        }
+        None => {}
     }
-    let tol2 = tol * tol;
-    let mut best: Option<([f64; 2], f64)> = None;
-    let mut consider = |p: [f64; 2]| {
-        let dx = p[0] - w[0];
-        let dy = p[1] - w[1];
-        let d2 = dx * dx + dy * dy;
-        if d2 <= tol2 && best.map_or(true, |(_, bd)| d2 < bd) {
-            best = Some((p, d2));
+    doc.measure_pts.clear();
+}
+
+/// 图纸空间视口：把模型空间内容按视口视图中心/高度投影并裁剪到视口框内。
+#[allow(clippy::too_many_arguments)]
+fn draw_layout_viewports(
+    painter: &egui::Painter,
+    center: Pos2,
+    view: &View,
+    rect: Rect,
+    scene: &Scene,
+    model_flat: &flatten::FlatScene,
+    viewports: &[flatten::FlatViewport],
+    dark: bool,
+    visible: &dyn Fn(u16) -> bool,
+    rgb_of: &dyn Fn(u16, Option<[u8; 3]>) -> [u8; 3],
+) {
+    for vp in viewports {
+        if !visible(vp.layer) {
+            continue;
         }
-    };
-    let q = [w[0] - tol, w[1] - tol, w[0] + tol, w[1] + tol];
-    flat.poly_bvh.for_each_in(q, |idx| {
-        let pts = &flat.polylines[idx].pts;
-        if let Some(p) = pts.first() {
-            consider(*p);
+        let s0 = view.world_to_screen([vp.bbox[0], vp.bbox[3]]);
+        let s1 = view.world_to_screen([vp.bbox[2], vp.bbox[1]]);
+        let p0 = Pos2::new(center.x + s0[0], center.y + s0[1]);
+        let p1 = Pos2::new(center.x + s1[0], center.y + s1[1]);
+        let vrect = Rect::from_two_pos(p0, p1).intersect(rect);
+        if vrect.width() <= 2.0 || vrect.height() <= 2.0 {
+            continue;
         }
-        if pts.len() > 1 {
-            if let Some(p) = pts.last() {
-                consider(*p);
+        let frame_color = adapt_color(rgb_of(vp.layer, vp.color), dark);
+        if vp.view_size > 0.0 {
+            let model_scale = (vrect.height() as f64 / vp.view_size).max(1e-12);
+            let mview = View {
+                center: vp.view_ctr,
+                scale: model_scale,
+            };
+            let mcenter = vrect.center();
+            let half_w = vrect.width() as f64 / 2.0 / model_scale;
+            let half_h = vp.view_size / 2.0;
+            let mbbox = [
+                vp.view_ctr[0] - half_w,
+                vp.view_ctr[1] - half_h,
+                vp.view_ctr[0] + half_w,
+                vp.view_ctr[1] + half_h,
+            ];
+            let vp_painter = painter.with_clip_rect(vrect);
+            let mut shapes: Vec<egui::Shape> = Vec::new();
+            draw_fills(
+                &mut shapes,
+                mcenter,
+                &mview,
+                scene,
+                model_flat,
+                mbbox,
+                60,
+                dark,
+                visible,
+                rgb_of,
+            );
+            let mut scratch: Vec<Pos2> = Vec::with_capacity(64);
+            let mut drawn_poly = 0usize;
+            model_flat.poly_bvh.for_each_in_until(mbbox, |idx| {
+                if drawn_poly >= 6000 {
+                    return false;
+                }
+                let pl = &model_flat.polylines[idx];
+                if !visible(pl.layer) {
+                    return true;
+                }
+                if emit_flat_polyline(
+                    &mut shapes,
+                    &mut scratch,
+                    mcenter,
+                    &mview,
+                    vrect.expand(4.0),
+                    scene,
+                    pl,
+                    visible,
+                    &|l, c| adapt_color(rgb_of(l, c), dark),
+                ) {
+                    drawn_poly += 1;
+                }
+                true
+            });
+            // 大图惰性模式：视口内按需展开块实例（本地缓存 + 实例变换）。
+            if let Some(lazy) = &model_flat.lazy {
+                let items = lazy.collect_visible(scene, mbbox, model_scale, 0.5, 512);
+                for it in &items {
+                    lazy.ensure_local(scene, &it.key);
+                }
+                let cache = lazy.local_cache.borrow();
+                for item in &items {
+                                        let Some(entry) = cache.get(&item.key.cache_key()) else {
+                        continue;
+                    };
+                    let xf = flatten::xf_from_bits(&item.key.xf);
+                    for fill in &entry.fills {
+                        if !visible(fill.layer) {
+                            continue;
+                        }
+                        let wb = xf_bbox(&fill.bbox, &xf);
+                        if wb[2] < mbbox[0]
+                            || wb[0] > mbbox[2]
+                            || wb[3] < mbbox[1]
+                            || wb[1] > mbbox[3]
+                        {
+                            continue;
+                        }
+                        let world_loops: Vec<Vec<[f64; 2]>> = fill
+                            .loops
+                            .iter()
+                            .map(|lp| lp.iter().map(|p| xf.apply(*p)).collect())
+                            .collect();
+                        let world_fill = flatten::FlatFill {
+                            handle: fill.handle,
+                            layer: fill.layer,
+                            color: fill.color,
+                            bbox: wb,
+                            loops: world_loops,
+                        };
+                        draw_fill_one(&mut shapes, mcenter, &mview, &world_fill, dark, rgb_of);
+                    }
+                }
+                for item in &items {
+                                        let Some(entry) = cache.get(&item.key.cache_key()) else {
+                        continue;
+                    };
+                    let xf = flatten::xf_from_bits(&item.key.xf);
+                    let quota = if entry.polylines.len() <= 512 {
+                        entry.polylines.len()
+                    } else {
+                        lazy_item_quota(item.score, 24.0, 2, 64)
+                    };
+                    let mut drawn = 0usize;
+                    for pl in entry.polylines.iter().take((quota * 8).max(32)) {
+                        if drawn >= quota {
+                            break;
+                        }
+                        if !visible(pl.layer) {
+                            continue;
+                        }
+                        let wb = xf_bbox(&pl.bbox, &xf);
+                        if wb[2] < mbbox[0]
+                            || wb[0] > mbbox[2]
+                            || wb[3] < mbbox[1]
+                            || wb[1] > mbbox[3]
+                        {
+                            continue;
+                        }
+                        if emit_xformed_polyline(
+                            &mut shapes,
+                            &mut scratch,
+                            mcenter,
+                            &mview,
+                            vrect.expand(4.0),
+                            scene,
+                            pl,
+                            &xf,
+                            visible,
+                            &|l, c| adapt_color(rgb_of(l, c), dark),
+                        ) {
+                            drawn += 1;
+                        }
+                    }
+                }
+            }
+            let mut drawn_text = 0usize;
+            model_flat.text_bvh.for_each_in_until(mbbox, |idx| {
+                if drawn_text >= 1200 {
+                    return false;
+                }
+                let ft = &model_flat.texts[idx];
+                if !visible(ft.layer) {
+                    return true;
+                }
+                let color = adapt_color(rgb_of(ft.layer, ft.color), dark);
+                if let Some(shape) =
+                    text_shape(&vp_painter, mcenter, &mview, &ft.text, color, 4.0)
+                {
+                    shapes.push(shape);
+                    drawn_text += 1;
+                }
+                true
+            });
+            for shape in shapes {
+                vp_painter.add(shape);
             }
         }
-    });
-    flat.text_bvh.for_each_in(q, |idx| consider(flat.texts[idx].text.at));
-    flat.point_bvh.for_each_in(q, |idx| consider(flat.points[idx].at));
-    best.map(|(p, _)| p)
+        painter.rect_stroke(
+            vrect,
+            0.0,
+            Stroke::new(1.0, frame_color.gamma_multiply(0.75)),
+            egui::StrokeKind::Middle,
+        );
+    }
 }
 
 fn text_shape(

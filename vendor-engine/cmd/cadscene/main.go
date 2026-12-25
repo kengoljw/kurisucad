@@ -6,6 +6,7 @@
 //	gocad.exe version --json         输出引擎版本与能力
 //	gocad.exe scene <input> --out <scene.ndjson>
 //	gocad.exe render <input> --out <file.png|svg|pdf> [--width 2048] [--sheets]
+//	    [--layout NAME] [--window x1,y1,x2,y2] [--paper WxH(mm)] [--scale 1:N]
 //
 // 通用规则：stdout 只放数据；错误走 stderr 一行 JSON；退出码契约见下。
 package main
@@ -18,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/unitedrhino/go-cad"
@@ -69,6 +71,110 @@ func errCodeName(code int) string {
 	default:
 		return "internal"
 	}
+}
+
+// layoutInfo 图纸空间布局（LAYOUT 对象或 *Paper_Space 兜底）。
+type layoutInfo struct {
+	name  string
+	order int
+	block uint64
+	ents  []any
+}
+
+// collectLayouts 收集全部图纸空间布局（含空布局，便于界面始终显示
+// 模型/布局页签；内容在布局视图中按视口/图元绘制）。
+func collectLayouts(doc *cad.Document) []layoutInfo {
+	internalObjs := doc.InternalObjects()
+	var layouts []layoutInfo
+	seenPaperBlock := map[uint64]bool{}
+	for _, obj := range internalObjs {
+		if obj == nil {
+			continue
+		}
+		lname, ok := obj.Field("layout_name").(string)
+		if !ok || strings.EqualFold(strings.TrimSpace(lname), "Model") {
+			continue
+		}
+		var blkHandle uint64
+		for _, hh := range obj.Handles {
+			if hh == 0 {
+				continue
+			}
+			if bh := internalObjs[hh]; bh != nil && bh.Name == "BLOCK_HEADER" {
+				blkHandle = hh
+				break
+			}
+		}
+		if blkHandle == 0 || seenPaperBlock[blkHandle] {
+			continue
+		}
+		order := 0
+		if v, ok := obj.Field("tab_order").(int64); ok {
+			order = int(v)
+		}
+		seenPaperBlock[blkHandle] = true
+		layouts = append(layouts, layoutInfo{
+			name: fixText(lname), order: order, block: blkHandle,
+			ents: doc.Blocks[blkHandle],
+		})
+	}
+	// 兜底：没有 LAYOUT 对象引用的 *Paper_Space 块头（DXF 常见）。
+	var fallbackBlocks []uint64
+	for h, g := range internalObjs {
+		if g == nil || g.Name != "BLOCK_HEADER" {
+			continue
+		}
+		name, _ := g.Field("name").(string)
+		up := strings.ToLower(strings.TrimSpace(name))
+		if !(strings.HasPrefix(up, "*paper_space") || up == "$paper_space") {
+			continue
+		}
+		if seenPaperBlock[h] {
+			continue
+		}
+		fallbackBlocks = append(fallbackBlocks, h)
+	}
+	sort.Slice(fallbackBlocks, func(i, j int) bool { return fallbackBlocks[i] < fallbackBlocks[j] })
+	for i, h := range fallbackBlocks {
+		layouts = append(layouts, layoutInfo{
+			name: fmt.Sprintf("布局 %d", i+1), order: 100 + i, block: h,
+			ents: doc.Blocks[h],
+		})
+	}
+	// pre-R13 的图纸空间实体单独存档在 PspaceSpace（跳过纯结构标记）。
+	hasPsContent := false
+	for _, e := range doc.PspaceSpace {
+		if _, structural := e.(*entity.EntBlockLike); !structural {
+			hasPsContent = true
+			break
+		}
+	}
+	if hasPsContent {
+		// 仅当 LAYOUT 对象对应的块都没有内容时，才把 PspaceSpace 作为
+		// 兜底布局追加，避免与已有布局重复。
+		hasLayoutContent := false
+		for _, l := range layouts {
+			for _, e := range l.ents {
+				if _, structural := e.(*entity.EntBlockLike); !structural {
+					hasLayoutContent = true
+					break
+				}
+			}
+			if hasLayoutContent {
+				break
+			}
+		}
+		if len(layouts) == 0 || !hasLayoutContent {
+			layouts = append(layouts, layoutInfo{name: "图纸空间", order: 1000, ents: doc.PspaceSpace})
+		}
+	}
+	sort.Slice(layouts, func(i, j int) bool {
+		if layouts[i].order != layouts[j].order {
+			return layouts[i].order < layouts[j].order
+		}
+		return layouts[i].name < layouts[j].name
+	})
+	return layouts
 }
 
 func main() {
@@ -177,11 +283,68 @@ func cmdScene(args []string) {
 	}
 }
 
+// parseWindowArg 解析窗口坐标 "x1,y1,x2,y2"（世界坐标）。
+func parseWindowArg(s string) *drawing.Box2 {
+	parts := strings.Split(strings.TrimSpace(s), ",")
+	if len(parts) != 4 {
+		fail(exitBadArgs, "--window 需要 x1,y1,x2,y2 四个坐标", s)
+	}
+	var v [4]float64
+	for i, p := range parts {
+		f, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			fail(exitBadArgs, "--window 坐标无效", s)
+		}
+		v[i] = f
+	}
+	if !(v[2] > v[0] && v[3] > v[1]) {
+		fail(exitBadArgs, "--window 最大值必须大于最小值", s)
+	}
+	return &drawing.Box2{MinX: v[0], MinY: v[1], MaxX: v[2], MaxY: v[3]}
+}
+
+// parsePaperArg 解析纸张尺寸 "宽x高"（毫米，支持 x/X/* 分隔）。
+func parsePaperArg(s string) (float64, float64) {
+	raw := strings.TrimSpace(s)
+	raw = strings.ReplaceAll(raw, "×", "x")
+	raw = strings.ReplaceAll(raw, "X", "x")
+	raw = strings.ReplaceAll(raw, "*", "x")
+	parts := strings.Split(raw, "x")
+	if len(parts) != 2 {
+		fail(exitBadArgs, "--paper 需要 宽x高（毫米）", s)
+	}
+	w, err1 := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+	h, err2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+	if err1 != nil || err2 != nil || !(w > 0 && h > 0) || math.IsNaN(w) || math.IsNaN(h) {
+		fail(exitBadArgs, "--paper 尺寸无效", s)
+	}
+	return w, h
+}
+
+// parseScaleArg 解析比例尺分母：支持 "100" 或 "1:100"；0/auto 表示自动适配。
+func parseScaleArg(s string) float64 {
+	raw := strings.TrimSpace(strings.ToLower(s))
+	if raw == "" || raw == "auto" || raw == "0" {
+		return 0
+	}
+	if i := strings.LastIndex(raw, ":"); i >= 0 {
+		raw = strings.TrimSpace(raw[i+1:])
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		fail(exitBadArgs, "--scale 需要 1:N 形式或分母数值", s)
+	}
+	return v
+}
+
 func cmdRender(args []string) {
 	// 手动解析：选项与位置参数可任意顺序。
 	var out string
 	width := 0
 	sheets := false
+	layoutName := ""
+	var windowBox *drawing.Box2
+	var paperW, paperH, scaleDenom float64
 	var positional []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -200,6 +363,38 @@ func cmdRender(args []string) {
 			}
 			fmt.Sscanf(args[i+1], "%d", &width)
 			i++
+		case a == "--layout":
+			if i+1 >= len(args) {
+				fail(exitBadArgs, "--layout 缺少值", "")
+			}
+			layoutName = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--layout="):
+			layoutName = strings.TrimPrefix(a, "--layout=")
+		case a == "--window":
+			if i+1 >= len(args) {
+				fail(exitBadArgs, "--window 缺少值", "")
+			}
+			windowBox = parseWindowArg(args[i+1])
+			i++
+		case strings.HasPrefix(a, "--window="):
+			windowBox = parseWindowArg(strings.TrimPrefix(a, "--window="))
+		case a == "--paper":
+			if i+1 >= len(args) {
+				fail(exitBadArgs, "--paper 缺少值", "")
+			}
+			paperW, paperH = parsePaperArg(args[i+1])
+			i++
+		case strings.HasPrefix(a, "--paper="):
+			paperW, paperH = parsePaperArg(strings.TrimPrefix(a, "--paper="))
+		case a == "--scale":
+			if i+1 >= len(args) {
+				fail(exitBadArgs, "--scale 缺少值", "")
+			}
+			scaleDenom = parseScaleArg(args[i+1])
+			i++
+		case strings.HasPrefix(a, "--scale="):
+			scaleDenom = parseScaleArg(strings.TrimPrefix(a, "--scale="))
 		case a == "--sheets":
 			sheets = true
 		default:
@@ -222,19 +417,41 @@ func cmdRender(args []string) {
 		fail(exitParseFailed, "解析失败", err.Error())
 	}
 
-	opts := cad.RenderOptions{Width: width}
+	renderDoc := doc
+	if layoutName != "" {
+		var target *layoutInfo
+		layouts := collectLayouts(doc)
+		for i := range layouts {
+			if strings.EqualFold(strings.TrimSpace(layouts[i].name), strings.TrimSpace(layoutName)) {
+				target = &layouts[i]
+				break
+			}
+		}
+		if target == nil {
+			fail(exitBadArgs, "找不到指定布局", layoutName)
+		}
+		renderDoc = buildLayoutDoc(doc, *target)
+	}
+
+	opts := cad.RenderOptions{
+		Width:         width,
+		Window:        windowBox,
+		PaperWidthMM:  paperW,
+		PaperHeightMM: paperH,
+		ScaleDenom:    scaleDenom,
+	}
 	ext := strings.ToLower(filepath.Ext(out))
 	switch {
 	case ext == ".svg":
 		if sheets {
 			if err := writeSheets(out, func() ([]cad.SheetResult, error) {
-				return cad.RenderAllSheets(doc, opts, "svg")
+				return cad.RenderAllSheets(renderDoc, opts, "svg")
 			}); err != nil {
 				fail(exitWriteFailed, "写 SVG 失败", err.Error())
 			}
 			return
 		}
-		data, err := cad.RenderSVG(doc, opts)
+		data, err := cad.RenderSVG(renderDoc, opts)
 		if err != nil {
 			fail(exitParseFailed, "渲染 SVG 失败", err.Error())
 		}
@@ -243,7 +460,7 @@ func cmdRender(args []string) {
 		}
 	case ext == ".pdf":
 		if sheets {
-			data, err := cad.RenderSheetsPDF(doc, opts)
+			data, err := cad.RenderSheetsPDF(renderDoc, opts)
 			if err != nil {
 				fail(exitParseFailed, "渲染 PDF 失败", err.Error())
 			}
@@ -252,7 +469,7 @@ func cmdRender(args []string) {
 			}
 			return
 		}
-		data, err := cad.RenderPDF(doc, opts)
+		data, err := cad.RenderPDF(renderDoc, opts)
 		if err != nil {
 			fail(exitParseFailed, "渲染 PDF 失败", err.Error())
 		}
@@ -262,13 +479,13 @@ func cmdRender(args []string) {
 	default: // png
 		if sheets {
 			if err := writeSheets(out, func() ([]cad.SheetResult, error) {
-				return cad.RenderAllSheets(doc, opts, "png")
+				return cad.RenderAllSheets(renderDoc, opts, "png")
 			}); err != nil {
 				fail(exitWriteFailed, "写 PNG 失败", err.Error())
 			}
 			return
 		}
-		data, err := cad.RenderPNG(doc, opts)
+		data, err := cad.RenderPNG(renderDoc, opts)
 		if err != nil {
 			fail(exitParseFailed, "渲染 PNG 失败", err.Error())
 		}
@@ -276,6 +493,150 @@ func cmdRender(args []string) {
 			fail(exitWriteFailed, "写 PNG 失败", err.Error())
 		}
 	}
+}
+
+// buildLayoutDoc 构造只含指定布局图纸空间内容（含视口内模型空间投影）
+// 的临时文档，复用现有 PNG/SVG/PDF 渲染管线。
+func buildLayoutDoc(doc *cad.Document, li layoutInfo) *cad.Document {
+	ld := *doc
+	ld.PspaceSpace = nil
+	ld.ExtraPrimitives = nil
+	var ents []any
+	var viewports []*entity.EntViewport
+	for _, ent := range li.ents {
+		if _, ok := ent.(*entity.EntBlockLike); ok {
+			continue
+		}
+		if vp, ok := ent.(*entity.EntViewport); ok {
+			if vp.Width > 0 && vp.Height > 0 {
+				viewports = append(viewports, vp)
+			}
+			continue
+		}
+		ents = append(ents, ent)
+	}
+	ld.ModelSpace = ents
+	if len(viewports) > 0 {
+		ld.ExtraPrimitives = viewportPrimitives(doc, viewports)
+	}
+	return &ld
+}
+
+// viewportPrimitives 把模型空间图元按各视口的视图中心/视图高度变换到
+// 图纸空间并裁剪到视口矩形内，供布局导出显示模型内容。
+func viewportPrimitives(doc *cad.Document, vps []*entity.EntViewport) []drawing.Primitive {
+	modelDoc := *doc
+	modelDoc.PspaceSpace = nil
+	modelDoc.ExtraPrimitives = nil
+	ts := drawing.NewTessellator(&modelDoc)
+	ts.Budget = 2000000
+	models := ts.ExpandAll()
+	if len(models) == 0 {
+		return nil
+	}
+	var out []drawing.Primitive
+	for _, vp := range vps {
+		scale := vp.Height / vp.ViewSize
+		if vp.ViewSize <= 0 || !(scale > 0) || math.IsInf(scale, 0) || math.IsNaN(scale) {
+			continue
+		}
+		ct, st := math.Cos(vp.ViewTwist), math.Sin(vp.ViewTwist)
+		minX, maxX := vp.Center.X-vp.Width/2, vp.Center.X+vp.Width/2
+		minY, maxY := vp.Center.Y-vp.Height/2, vp.Center.Y+vp.Height/2
+		paperX := func(x, y float64) float64 {
+			dx, dy := (x-vp.ViewCtr.X)*scale, (y-vp.ViewCtr.Y)*scale
+			return vp.Center.X + dx*ct - dy*st
+		}
+		paperY := func(x, y float64) float64 {
+			dx, dy := (x-vp.ViewCtr.X)*scale, (y-vp.ViewCtr.Y)*scale
+			return vp.Center.Y + dx*st + dy*ct
+		}
+		// 视口边框（非打印图层不画）
+		if lc, ok := doc.LayerColors[vp.Layer]; ok && !lc.NoPlot {
+			out = append(out, drawing.Primitive{
+				Kind: 0, Color: vp.Color, Layer: vp.Layer, Kind0: "VIEWPORT",
+				Strokes: []drawing.Stroke{
+					{minX, minY, maxX, minY}, {maxX, minY, maxX, maxY},
+					{maxX, maxY, minX, maxY}, {minX, maxY, minX, minY},
+				},
+			})
+		}
+		for _, p := range models {
+			switch p.Kind {
+			case 0:
+				var strokes []drawing.Stroke
+				for _, s := range p.Strokes {
+					x1, y1 := paperX(s.X1, s.Y1), paperY(s.X1, s.Y1)
+					x2, y2 := paperX(s.X2, s.Y2), paperY(s.X2, s.Y2)
+					if cx1, cy1, cx2, cy2, ok := clipSegmentRect(x1, y1, x2, y2, minX, minY, maxX, maxY); ok {
+						strokes = append(strokes, drawing.Stroke{X1: cx1, Y1: cy1, X2: cx2, Y2: cy2})
+					}
+				}
+				if len(strokes) > 0 {
+					out = append(out, drawing.Primitive{
+						Kind: 0, Strokes: strokes, Color: p.Color, Layer: p.Layer, Kind0: p.Kind0,
+					})
+				}
+			case 1:
+				lb := p.Lb
+				x, y := paperX(lb.X, lb.Y), paperY(lb.X, lb.Y)
+				if x < minX || x > maxX || y < minY || y > maxY {
+					continue
+				}
+				lb.X, lb.Y = x, y
+				lb.Rot += vp.ViewTwist
+				lb.W *= scale
+				lb.H *= scale
+				if lb.Tx != nil {
+					tx := *lb.Tx
+					rot := func(ux, uy float64) (float64, float64) {
+						return (ux*ct - uy*st) * scale, (ux*st + uy*ct) * scale
+					}
+					tx.Ux, tx.Uy = rot(tx.Ux, tx.Uy)
+					tx.Vx, tx.Vy = rot(tx.Vx, tx.Vy)
+					tx.HWorld *= scale
+					tx.RectWidth *= scale
+					lb.Tx = &tx
+				}
+				out = append(out, drawing.Primitive{
+					Kind: 1, Lb: lb, Color: p.Color, Layer: p.Layer, Kind0: p.Kind0,
+				})
+			}
+		}
+	}
+	return out
+}
+
+// clipSegmentRect Liang-Barsky 线段裁剪到矩形。
+func clipSegmentRect(x1, y1, x2, y2, minX, minY, maxX, maxY float64) (float64, float64, float64, float64, bool) {
+	dx, dy := x2-x1, y2-y1
+	t0, t1 := 0.0, 1.0
+	clip := func(p, q float64) bool {
+		if p == 0 {
+			return q >= 0
+		}
+		r := q / p
+		if p < 0 {
+			if r > t1 {
+				return false
+			}
+			if r > t0 {
+				t0 = r
+			}
+		} else {
+			if r < t0 {
+				return false
+			}
+			if r < t1 {
+				t1 = r
+			}
+		}
+		return true
+	}
+	if !clip(-dx, x1-minX) || !clip(dx, maxX-x1) || !clip(-dy, y1-minY) || !clip(dy, maxY-y1) {
+		return 0, 0, 0, 0, false
+	}
+	return x1 + t0*dx, y1 + t0*dy, x1 + t1*dx, y1 + t1*dy, true
 }
 
 // writeSheets 把多图幅结果写为 <输出名>-<序号>-<图名>.<ext> 多文件。
@@ -413,7 +774,7 @@ func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) e
 		return err
 	}
 
-	// 图层：handle → LayerColor。同时建立 handle → 数组下标映射， 
+	// 图层：handle → LayerColor。同时建立 handle → 数组下标映射，
 	// 供实体行的 layer 字段（协议用索引，见 DEV-DESIGN §5.5 Entity.layer: u16）。
 	layerIndex := make(map[uint64]int, len(doc.LayerColors))
 	handles := make([]uint64, 0, len(doc.LayerColors))
@@ -455,6 +816,7 @@ func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) e
 			"linetype":   lt,
 			"lineweight": lw,
 			"frozen":     lc.Frozen,
+			"off":        lc.Off,
 			"locked":     lc.Locked,
 			"plot":       !lc.NoPlot,
 			"handle":     fmt.Sprintf("%X", handle),
@@ -481,6 +843,27 @@ func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) e
 		proxyCount++
 		if chunks > 0 {
 			proxyRendered++
+		}
+		return rows
+	}
+	// 把一组实体转成协议行（布局实体与块定义复用）；跳过 BLOCK/ENDBLK 结构标记。
+	serializeList := func(list []any) []map[string]any {
+		rows := make([]map[string]any, 0)
+		for _, ent := range list {
+			if _, structural := ent.(*entity.EntBlockLike); structural {
+				continue
+			}
+			if p, ok := ent.(*entity.EntProxyEntity); ok {
+				rows = append(rows, emitProxy(p, layerOf(ent, layerIndex))...)
+				continue
+			}
+			if ml, ok := ent.(*entity.EntMLeader); ok {
+				rows = append(rows, mleaderRows(ml, layerOf(ent, layerIndex), fmt.Sprintf("%X", ml.Handle), doc)...)
+				continue
+			}
+			if row := entityLine(ent, layerIndex, v2, v3, doc); row != nil {
+				rows = append(rows, row)
+			}
 		}
 		return rows
 	}
@@ -515,25 +898,53 @@ func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) e
 	}
 
 	// 实体：逐个序列化。成功产出数据行的计 by_kind，否则计 skipped。
+	// BLOCK/ENDBLK 是块结构标记（不是可绘实体）：从实体总数里排除，
+	// 保证 serialized + skipped == entities。
 	stats := map[string]int64{}
-	var serialized, skippedTotal int64
+	var serialized, skippedTotal, modelEntityCount int64
+	for _, ent := range doc.ModelSpace {
+		if _, structural := ent.(*entity.EntBlockLike); !structural {
+			modelEntityCount++
+		}
+	}
 	for _, ent := range doc.ModelSpace {
 		if isTchEntity(ent) {
 			tchCount++
+		}
+		if _, structural := ent.(*entity.EntBlockLike); structural {
+			continue
+		}
+		if ml, ok := ent.(*entity.EntMLeader); ok {
+			rows := mleaderRows(ml, layerOf(ent, layerIndex), fmt.Sprintf("%X", ml.Handle), doc)
+			if len(rows) == 0 {
+				stats["skipped_"+entityKindName(ent)]++
+				skippedTotal++
+				continue
+			}
+			stats["mleader"]++
+			for _, row := range rows {
+				if err := w.line(row); err != nil {
+					return err
+				}
+			}
+			serialized++
+			continue
 		}
 		if p, ok := ent.(*entity.EntProxyEntity); ok {
 			rows := emitProxy(p, layerOf(ent, layerIndex))
 			if len(rows) == 0 {
 				stats["proxy_empty"]++
-			} else {
-				stats["proxy"] += int64(len(rows))
+				stats["skipped_proxy"]++
+				skippedTotal++
+				continue
 			}
+			stats["proxy"] += int64(len(rows))
 			for _, row := range rows {
 				if err := w.line(row); err != nil {
 					return err
 				}
-				serialized++
 			}
+			serialized++
 			continue
 		}
 		kind := entityKindName(ent)
@@ -570,6 +981,17 @@ func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) e
 	}
 	sort.Strings(tchClasses)
 
+	// 图纸空间布局：LAYOUT 对象（名称/页签序 + 指向的图纸空间块）优先，
+	// 无 LAYOUT 对象时（如 DXF）按 *Paper_Space 块头兜底。
+	for _, l := range collectLayouts(doc) {
+		rows := serializeList(l.ents)
+		if err := w.line(map[string]any{
+			"type": "layout", "name": l.name, "tab_order": l.order, "entities": rows,
+		}); err != nil {
+			return err
+		}
+	}
+
 	// 图框：go-cad DetectSheets 兜底返回「整图」单张。
 	for _, s := range cad.DetectSheets(doc) {
 		if err := w.line(map[string]any{
@@ -584,7 +1006,7 @@ func writeScene(w *ndjsonWriter, doc *cad.Document, classes map[uint16]string) e
 
 	statsRow := map[string]any{
 		"type":       "stats",
-		"entities":   int64(len(doc.ModelSpace)),
+		"entities":   modelEntityCount,
 		"serialized": serialized,
 		"skipped":    skippedTotal,
 		"texts":      int64(len(doc.Texts())),
@@ -777,13 +1199,21 @@ func entityLineRaw(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.Ent
 				}
 			}
 		}
-		return map[string]any{
+		row := map[string]any{
 			"type": "entity", "kind": "insert", "layer": layer, "handle": fmt.Sprintf("%X", c.Handle),
 			"block": fmt.Sprintf("%X", e.BlockHeader),
 			"at":    []float64{e.Position.X, e.Position.Y},
 			"scale": []float64{e.Scale.X, e.Scale.Y}, "rot": e.Rotation,
 			"attribs": attribs,
 		}
+		if sf := doc.BlockClips[c.Handle]; sf != nil && len(sf.ClipVerts) >= 3 {
+			pts := make([][]float64, 0, len(sf.ClipVerts))
+			for _, v := range sf.ClipVerts {
+				pts = append(pts, []float64{v[0], v[1]})
+			}
+			row["clip"] = pts
+		}
+		return row
 	case *entity.EntAttrib:
 		return map[string]any{
 			"type": "entity", "kind": "text", "layer": layer, "handle": fmt.Sprintf("%X", c.Handle),
@@ -888,6 +1318,28 @@ func entityLineRaw(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.Ent
 				{e.P1.X, e.P1.Y}, {e.P2.X, e.P2.Y}, {e.P4.X, e.P4.Y}, {e.P3.X, e.P3.Y},
 			},
 		}
+	case *entity.EntWipeout:
+		pts := wipeoutPoints(e)
+		if len(pts) < 3 {
+			return nil
+		}
+		return map[string]any{
+			"type": "entity", "kind": "polyline", "layer": layer, "handle": fmt.Sprintf("%X", c.Handle),
+			"closed": true, "pts": pts, "bulges": []float64{},
+		}
+	case *entity.EntViewport:
+		if e.Width <= 0 || e.Height <= 0 {
+			return nil
+		}
+		return map[string]any{
+			"type": "entity", "kind": "viewport", "layer": layer, "handle": fmt.Sprintf("%X", c.Handle),
+			"center":    []float64{e.Center.X, e.Center.Y},
+			"width":     e.Width,
+			"height":    e.Height,
+			"view_ctr":  []float64{e.ViewCtr.X, e.ViewCtr.Y},
+			"view_size": e.ViewSize,
+			"twist":     e.ViewTwist,
+		}
 	default:
 		return nil
 	}
@@ -936,7 +1388,47 @@ func entityKindName(ent any) string {
 		return "mline"
 	case *entity.EntRay:
 		return "ray"
+	case *entity.EntWipeout:
+		return "wipeout"
+	case *entity.EntMLeader:
+		return "mleader"
+	case *entity.EntViewport:
+		return "viewport"
+	case *entity.EntBlockLike:
+		return "block_marker"
+	case *entity.EntImage:
+		return "image"
+	case *entity.EntShape:
+		return "shape"
+	case *entity.EntFace3d:
+		return "3dface"
+	case *entity.EntTolerance:
+		return "tolerance"
+	case *entity.EntPolylinePface:
+		return "polyline_pface"
+	case *entity.EntPolylineMesh:
+		return "polyline_mesh"
+	case *entity.EntMpolygon:
+		return "mpolygon"
+	case *entity.EntOle2Frame, *entity.EntOleFrame:
+		return "ole"
+	case *entity.EntUnderlay:
+		return "underlay"
+	case *entity.EntHelix:
+		return "helix"
+	case *entity.EntLight:
+		return "light"
+	case *entity.EntAcis:
+		return "acis"
 	default:
+		if c, ok := ent.(entity.EntityCommon); ok {
+			if v, ok := c.Common().Extra["dxfname"].(string); ok && v != "" {
+				return strings.ToLower(v)
+			}
+			if c.Common().TypeName != "" {
+				return strings.ToLower(c.Common().TypeName)
+			}
+		}
 		return "other"
 	}
 }
@@ -962,6 +1454,108 @@ func isTchEntity(ent any) bool {
 		}
 	}
 	return false
+}
+
+// wipeoutPoints 计算 WIPEOUT 遮罩边界（世界坐标）：裁剪顶点经底图坐标系
+// (pt0 + uvec*x + vvec*y) 变换；无裁剪时按图像尺寸取整块矩形。
+func wipeoutPoints(e *entity.EntWipeout) [][]float64 {
+	toWorld := func(v entity.Point2) []float64 {
+		return []float64{
+			e.Pt0.X + e.Uvec.X*v.X + e.Vvec.X*v.Y,
+			e.Pt0.Y + e.Uvec.Y*v.X + e.Vvec.Y*v.Y,
+		}
+	}
+	var src []entity.Point2
+	if e.Clipping && len(e.ClipVerts) >= 2 {
+		if e.ClipBoundaryType == 1 && len(e.ClipVerts) >= 2 {
+			x1, y1 := e.ClipVerts[0].X, e.ClipVerts[0].Y
+			x2, y2 := e.ClipVerts[1].X, e.ClipVerts[1].Y
+			loX, hiX := math.Min(x1, x2), math.Max(x1, x2)
+			loY, hiY := math.Min(y1, y2), math.Max(y1, y2)
+			src = []entity.Point2{{X: loX, Y: loY}, {X: hiX, Y: loY}, {X: hiX, Y: hiY}, {X: loX, Y: hiY}}
+		} else {
+			src = e.ClipVerts
+		}
+	}
+	if len(src) < 2 {
+		w, h := e.ImageSize.X, e.ImageSize.Y
+		if w <= 0 || h <= 0 {
+			return nil
+		}
+		src = []entity.Point2{{X: 0, Y: 0}, {X: w, Y: 0}, {X: w, Y: h}, {X: 0, Y: h}}
+	}
+	out := make([][]float64, 0, len(src))
+	for _, v := range src {
+		out = append(out, toWorld(v))
+	}
+	return out
+}
+
+// mleaderRows 把 MULTILEADER 展开为普通折线（各引线）与文字行。
+func mleaderRows(e *entity.EntMLeader, layer int, handle string, doc *cad.Document) []map[string]any {
+	var rows []map[string]any
+	for _, ld := range e.Ctx.Leaders {
+		added := false
+		for _, ln := range ld.Lines {
+			if len(ln.Points) < 2 {
+				continue
+			}
+			pts := make([][]float64, 0, len(ln.Points))
+			for _, p := range ln.Points {
+				pts = append(pts, []float64{p.X, p.Y})
+			}
+			row := baseRow("polyline", layer, handle)
+			row["closed"] = false
+			row["pts"] = pts
+			row["bulges"] = []float64{}
+			rows = append(rows, row)
+			added = true
+		}
+		// 部分导出器只存基准点 + 末引线点（Lines 里仅 1 个点），用两点补引线。
+		if !added && ld.HasLastLeaderLinePoint {
+			p0 := e.Ctx.Base
+			p1 := ld.LastLeaderLinePoint
+			if p0.X != p1.X || p0.Y != p1.Y {
+				row := baseRow("polyline", layer, handle)
+				row["closed"] = false
+				row["pts"] = [][]float64{{p0.X, p0.Y}, {p1.X, p1.Y}}
+				row["bulges"] = []float64{}
+				rows = append(rows, row)
+				added = true
+			}
+		}
+		if added && ld.HasDogleg && ld.DoglegLength > 0 {
+			p := ld.LastLeaderLinePoint
+			dx, dy := ld.DoglegVector.X, ld.DoglegVector.Y
+			n := math.Hypot(dx, dy)
+			if n > 1e-12 {
+				ex := p.X + dx/n*ld.DoglegLength
+				ey := p.Y + dy/n*ld.DoglegLength
+				row := baseRow("polyline", layer, handle)
+				row["closed"] = false
+				row["pts"] = [][]float64{{p.X, p.Y}, {ex, ey}}
+				row["bulges"] = []float64{}
+				rows = append(rows, row)
+			}
+		}
+	}
+	if e.Ctx.HasContentTxt {
+		t := e.Ctx.Txt
+		text := strings.TrimSpace(fixText(drawing.StripMTextFormat(t.DefaultText)))
+		if text != "" {
+			h := e.Ctx.TextHeight
+			if h <= 0 {
+				h = 1.0
+			}
+			rot := t.Rotation
+			if rot == 0 {
+				rot = math.Atan2(t.Direction.Y, t.Direction.X)
+			}
+			rows = append(rows, textRow(layer, handle, text, t.Location.X, t.Location.Y, h, rot))
+		}
+	}
+	_ = doc
+	return rows
 }
 
 // layerRGB 解析图层渲染颜色（复用 go-cad 的取色口径）。
@@ -1001,7 +1595,7 @@ func layerCounts(doc *cad.Document) map[string]int64 {
 // 异坐标图元分离出去，避免适应全图时主体被稀释成一个小点）。
 func principalRange(sorted []float64, lo, hi float64) (float64, float64) {
 	const (
-		bands             = 64
+		bands                    = 64
 		gapBreakNum, gapBreakDen = 3, 20
 	)
 	span := hi - lo
@@ -1163,4 +1757,3 @@ func extents(doc *cad.Document) ([2]float64, [2]float64) {
 	dx, dy := (maxX-minX)*0.05, (maxY-minY)*0.05
 	return [2]float64{minX - dx, minY - dy}, [2]float64{maxX + dx, maxY + dy}
 }
-

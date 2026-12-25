@@ -24,6 +24,15 @@ type RenderOptions struct {
 	//（毫米假设）直折 pt；true 时视口宽高比与尺寸均接近标准幅面
 	//（按标准幅面 1:1 绘制的图框）则用标准物理幅面出页，打印友好
 	PageStdA bool
+	// Window PDF 单页渲染窗口（世界坐标）；非 nil 时仅渲染该窗口并裁剪，
+	// 配合 PaperWidthMM/PaperHeightMM/ScaleDenom 输出指定图幅与比例尺的页面
+	Window *drawing.Box2
+	// PaperWidthMM/PaperHeightMM PDF 显式页面尺寸（毫米，已含横竖向）；
+	// 两者均 >0 时覆盖 PageStdA 的自动幅面推断
+	PaperWidthMM  float64
+	PaperHeightMM float64
+	// ScaleDenom 比例尺分母（1:N，图纸单位按毫米）；0 表示自动适配图幅
+	ScaleDenom float64
 }
 
 // RenderPNG 将文档模型空间渲染为 PNG 字节流。

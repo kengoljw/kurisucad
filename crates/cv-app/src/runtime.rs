@@ -25,6 +25,8 @@ pub struct Config {
     pub show_info: bool,
     pub width: f32,
     pub height: f32,
+    /// 左侧图层面板宽度（像素，可拖动边缘调整并记住）。
+    pub layers_width: f32,
 }
 
 impl Default for Config {
@@ -35,6 +37,7 @@ impl Default for Config {
             show_info: true,
             width: 1200.0,
             height: 760.0,
+            layers_width: 260.0,
         }
     }
 }
@@ -103,6 +106,13 @@ impl Runtime {
                             }
                         }
                     }
+                    "layers_width" => {
+                        if let Ok(v) = v.trim().parse::<f32>() {
+                            if (160.0..=640.0).contains(&v) {
+                                cfg.layers_width = v;
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -113,8 +123,8 @@ impl Runtime {
     pub fn save_config(&self, cfg: &Config) -> Result<(), String> {
         let path = self.data_dir.join("cadview.toml");
         let text = format!(
-            "dark = {}\nshow_layers = {}\nshow_info = {}\nwidth = {:.0}\nheight = {:.0}\n",
-            cfg.dark, cfg.show_layers, cfg.show_info, cfg.width, cfg.height
+            "dark = {}\nshow_layers = {}\nshow_info = {}\nwidth = {:.0}\nheight = {:.0}\nlayers_width = {:.0}\n",
+            cfg.dark, cfg.show_layers, cfg.show_info, cfg.width, cfg.height, cfg.layers_width
         );
         atomic_write(&path, &text).map_err(|e| {
             let msg = format!("保存配置失败：{}: {e}", path.display());

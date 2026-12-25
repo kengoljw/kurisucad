@@ -106,6 +106,27 @@ func TestProxyRowsDecodesCommonShapes(t *testing.T) {
 	}
 }
 
+func TestProxyRowsResolvesAciSubentColor(t *testing.T) {
+	var aci bytes.Buffer
+	wRL(&aci, 1) // ACI 1 = red
+	var line bytes.Buffer
+	wRL(&line, 2)
+	w3(&line, 0, 0)
+	w3(&line, 4, 0)
+	data := wrapStream(
+		chunk(pxSubentColor, aci.Bytes()),
+		chunk(pxPolyline, line.Bytes()),
+	)
+	rows, _ := proxyRows(&entity.EntProxyEntity{ProxyData: data}, 0, "2")
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	col, ok := rows[0]["color"].([]int)
+	if !ok || len(col) != 3 || col[0] == 0 || col[1] != 0 || col[2] != 0 {
+		t.Fatalf("ACI 1 should resolve to red, got %v", rows[0]["color"])
+	}
+}
+
 func TestProxyRowsRejectsTruncated(t *testing.T) {
 	rows, chunks := proxyRows(&entity.EntProxyEntity{ProxyData: []byte{1, 2, 3}}, 0, "1")
 	if rows != nil || chunks != 0 {

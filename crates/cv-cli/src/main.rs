@@ -44,6 +44,9 @@ enum Command {
         width: Option<u32>,
         #[arg(long)]
         sheets: bool,
+        /// 输出图纸空间布局（按布局名）；省略渲染模型空间。
+        #[arg(long)]
+        layout: Option<String>,
         #[arg(long, default_value_t = 120)]
         timeout: u64,
     },
@@ -113,6 +116,7 @@ fn main() {
             out,
             width,
             sheets,
+            layout,
             timeout,
         } => {
             let exe = match sidecar() {
@@ -122,7 +126,12 @@ fn main() {
                     std::process::exit(1);
                 }
             };
-            let opts = RenderOptions { width, sheets };
+            let opts = RenderOptions {
+                width,
+                sheets,
+                layout,
+                ..Default::default()
+            };
             let start = Instant::now();
             match cv_engine::run_render(
                 &exe,
@@ -198,7 +207,7 @@ fn verify(files: &[String], timeout: Duration) -> Value {
                                 scene.stats.serialized
                             };
                             let entities = scene.stats.entities.max(serialized);
-                            if serialized == 0 {
+                            if serialized == 0 && scene.layouts.is_empty() {
                                 // 防静默空图：退出 0 但 0 个可绘制实体也必须判失败。
                                 json!({
                                     "file": display,
@@ -222,6 +231,7 @@ fn verify(files: &[String], timeout: Duration) -> Value {
                                     "texts": scene.stats.texts,
                                     "layers": scene.layers.len(),
                                     "sheets": scene.sheets.len(),
+                                    "layouts": scene.layouts.len(),
                                     "by_kind": scene.stats.by_kind,
                                     "tch_classes": scene.stats.tch_classes,
                                     "proxy_entities": scene.stats.proxy_entities,

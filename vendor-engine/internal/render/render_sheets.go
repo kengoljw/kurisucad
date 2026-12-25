@@ -648,16 +648,8 @@ func (sd *sheetDetector) expandInsert(ins *entity.EntInsert) []drawing.Primitive
 	if p, ok := sd.insertPrims[ins]; ok {
 		return p
 	}
-	child := drawing.InsertXform(ins)
 	out := make([]drawing.Primitive, 0, 64)
-	for _, inner := range sd.doc.Blocks[ins.BlockHeader] {
-		out = sd.ts.AppendEntity(out, inner, child, 0)
-	}
-	for _, ah := range ins.Attribs {
-		if a, ok := sd.doc.Attribs[ah]; ok {
-			out = sd.ts.AppendEntity(out, a, child, 0)
-		}
-	}
+	out = sd.ts.AppendInsert(out, ins, drawing.IdentityXform(), 0)
 	sd.insertPrims[ins] = out
 	return out
 }
@@ -1481,6 +1473,7 @@ type sheetPipeline struct {
 // 同 RenderPNG 用分位口径（quantileSheetBounds），双峰分布不撑大剔除窗口。
 func prepareSheets(doc *drawing.Document) *sheetPipeline {
 	prim := drawing.NewTessellator(doc)
+	prim.Budget = svgExpandBudget
 	prims := prim.ExpandAll()
 	prims = filterRadiatingStrokes(prims)
 	bbox := quantileSheetBounds(prims)
