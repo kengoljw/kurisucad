@@ -807,6 +807,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cv-skp"
+version = "0.4.0"
+dependencies = [
+ "cv-core",
+ "openskp",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
