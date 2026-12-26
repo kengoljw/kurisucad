@@ -283,6 +283,23 @@ CADVIEW_GOCAD='D:\liang.jiwei\Documents\kurisuCAD\gocad.exe' \
 - **U5**：选中图层标签与信息面板 DWG 版本号去掉每帧多余 `clone()`。
 - 验证：`cargo test --workspace` 全过（cv-app 19、cv-flatten 9）；Linux 交叉 check 通过。
 
+### 交互修复（2026-12-26，选中/框选/标亮）
+- **选不中修复**：大图惰性块几何（estimated>40 万）此前不参与拾取，点击块内线条无响应；
+  `pick_candidates` 现把点击点逆变换到块本地坐标系，在本地缓存做同样命中测试，
+  本地距离按实例最小缩放折算回世界距离；新增 `picks_lazy_block_geometry` 回归测试
+  （T3_NDJSON 指向真实样本，验证点击拾取与框选都能命中惰性折线）。
+- **左键拖拽改框选实体**：原左键拖拽为框选缩放，且 egui 在微小拖动后不触发 clicked()，
+  手抖会丢点击；现左键拖拽=框选实体（世界包围盒相交，含惰性块，截断 500），
+  Shift+拖拽保留框选缩放，<6px 微拖在 drag_stopped 补做点击拾取。
+- **多选**：`TabState.selected` 由单值改 `Vec<Selection>`；点击/重叠菜单=单选，
+  框选=多选；悬浮工具条与图层命令（隐藏/仅显示/灰显并标亮）作用于所有选中对象涉及的图层。
+- **标亮重构**：新增 `highlighted_layers` 位图，灰显模式下标亮层实时取 `highlight_color`，
+  换色立即生效；「清除标亮」清空标亮位图并退出灰显；图层面板新增莫兰迪色系 6 色预置。
+- **选中高亮美化**：折线改柔和光晕+清晰描边，点改圆环+十字，外框改圆角细描边+四角标记，
+  标签改深色半透明圆角底+白字；惰性块选择同样可高亮（经实例变换）。
+- 验证：`cargo test --workspace` 68 项全过（含惰性拾取回归）；`cargo fmt --check` 通过；
+  Linux 交叉 check 通过；`scripts/package.ps1` 重新打包+冒烟通过（11.65 MB / 5.24 MB）。
+
 ## 回滚
 
 本记录是新增测试留档，不影响程序数据；回滚命令如下（已在临时副本上实跑验证）：

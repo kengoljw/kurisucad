@@ -522,7 +522,7 @@ impl CadviewApp {
             dark: self.dark,
             has_hits: tab.map_or(false, |t| !t.search_hits.is_empty()),
             has_cursor: self.cursor_world.is_some(),
-            selected_layer: tab.and_then(|t| t.selected.map(|s| s.layer)),
+            selected_layer: tab.and_then(|t| t.selected.first().map(|s| s.layer)),
             gray_mode: tab.map_or(false, |t| t.gray_mode),
             has_annotations: tab.map_or(false, |t| !t.annotations.is_empty()),
             in_layout: tab.map_or(false, |t| t.layout.is_some()),
@@ -537,7 +537,7 @@ impl CadviewApp {
             doc.note_input.clear();
             if doc.measure_kind != 0 {
                 doc.hand_tool = false;
-                doc.selected = None;
+                doc.selected = Vec::new();
                 doc.pick_menu = None;
                 doc.box_start = None;
             }
@@ -634,19 +634,38 @@ impl CadviewApp {
             }
             Cmd::HideSelectedLayer => {
                 let idx = self.active_tab;
-                if let Some(sel) = self.tabs.get(idx).and_then(|d| d.selected) {
+                let layers: Vec<u16> = self
+                    .tabs
+                    .get(idx)
+                    .map(|d| {
+                        let mut v: Vec<u16> = d.selected.iter().map(|s| s.layer).collect();
+                        v.sort_unstable();
+                        v.dedup();
+                        v
+                    })
+                    .unwrap_or_default();
+                if !layers.is_empty() {
                     if let Some(doc) = self.tabs.get_mut(idx) {
-                        if let Some(v) = doc.layers_visible.get_mut(sel.layer as usize) {
-                            *v = false;
+                        for &li in &layers {
+                            if let Some(v) = doc.layers_visible.get_mut(li as usize) {
+                                *v = false;
+                            }
                         }
-                        let name = doc
-                            .scene
-                            .as_ref()
-                            .and_then(|s| s.layers.get(sel.layer as usize))
-                            .map(|l| l.name.clone())
-                            .unwrap_or_default();
-                        doc.status = format!("已隐藏图层「{name}」");
-                        doc.selected = None;
+                        let names: Vec<String> = layers
+                            .iter()
+                            .filter_map(|&li| {
+                                doc.scene
+                                    .as_ref()
+                                    .and_then(|s| s.layers.get(li as usize))
+                                    .map(|l| l.name.clone())
+                            })
+                            .collect();
+                        doc.status = if names.len() == 1 {
+                            format!("已隐藏图层「{}」", names[0])
+                        } else {
+                            format!("已隐藏 {} 个图层", names.len())
+                        };
+                        doc.selected = Vec::new();
                         doc.pick_menu = None;
                     }
                     self.invalidate_view_cache(idx);
@@ -654,53 +673,97 @@ impl CadviewApp {
             }
             Cmd::IsolateSelectedLayer => {
                 let idx = self.active_tab;
-                if let Some(sel) = self.tabs.get(idx).and_then(|d| d.selected) {
+                let layers: Vec<u16> = self
+                    .tabs
+                    .get(idx)
+                    .map(|d| {
+                        let mut v: Vec<u16> = d.selected.iter().map(|s| s.layer).collect();
+                        v.sort_unstable();
+                        v.dedup();
+                        v
+                    })
+                    .unwrap_or_default();
+                if !layers.is_empty() {
                     if let Some(doc) = self.tabs.get_mut(idx) {
+                        let n = doc.layers_visible.len();
                         for (j, slot) in doc.layers_visible.iter_mut().enumerate() {
-                            *slot = j == sel.layer as usize;
+                            *slot = layers.contains(&(j as u16));
                         }
-                        if let Some(v) = doc.layers_visible.get_mut(sel.layer as usize) {
-                            *v = true;
+                        // 保证选中图层可见（即使越界也补一个 true，避免全空）。
+                        let any = doc.layers_visible.iter().any(|&v| v);
+                        if !any && n > 0 {
+                            doc.layers_visible[0] = true;
                         }
-                        let name = doc
-                            .scene
-                            .as_ref()
-                            .and_then(|s| s.layers.get(sel.layer as usize))
-                            .map(|l| l.name.clone())
-                            .unwrap_or_default();
-                        doc.status = format!("仅显示图层「{name}」");
+                        let names: Vec<String> = layers
+                            .iter()
+                            .filter_map(|&li| {
+                                doc.scene
+                                    .as_ref()
+                                    .and_then(|s| s.layers.get(li as usize))
+                                    .map(|l| l.name.clone())
+                            })
+                            .collect();
+                        doc.status = if names.len() == 1 {
+                            format!("仅显示图层「{}」", names[0])
+                        } else {
+                            format!("仅显示 {} 个图层", names.len())
+                        };
                     }
                     self.invalidate_view_cache(idx);
                 }
             }
             Cmd::HighlightSelectedLayer => {
                 let idx = self.active_tab;
-                if let Some(sel) = self.tabs.get(idx).and_then(|d| d.selected) {
+                let layers: Vec<u16> = self
+                    .tabs
+                    .get(idx)
+                    .map(|d| {
+                        let mut v: Vec<u16> = d.selected.iter().map(|s| s.layer).collect();
+                        v.sort_unstable();
+                        v.dedup();
+                        v
+                    })
+                    .unwrap_or_default();
+                if !layers.is_empty() {
                     if let Some(doc) = self.tabs.get_mut(idx) {
                         doc.gray_mode = true;
                         let n = doc.scene.as_ref().map_or(0, |s| s.layers.len());
                         doc.layers_color_override = vec![None; n];
-                        let hc = doc.highlight_color;
-                        if let Some(v) = doc.layers_color_override.get_mut(sel.layer as usize) {
-                            *v = Some(hc);
+                        if doc.highlighted_layers.len() < n {
+                            doc.highlighted_layers.resize(n, false);
                         }
-                        if let Some(v) = doc.layers_visible.get_mut(sel.layer as usize) {
-                            *v = true;
+                        for slot in &mut doc.highlighted_layers {
+                            *slot = false;
                         }
-                        let name = doc
-                            .scene
-                            .as_ref()
-                            .and_then(|s| s.layers.get(sel.layer as usize))
-                            .map(|l| l.name.clone())
-                            .unwrap_or_default();
-                        doc.status = format!("已灰显其他图层，标亮图层「{name}」");
+                        for &li in &layers {
+                            if let Some(v) = doc.highlighted_layers.get_mut(li as usize) {
+                                *v = true;
+                            }
+                            if let Some(v) = doc.layers_visible.get_mut(li as usize) {
+                                *v = true;
+                            }
+                        }
+                        let names: Vec<String> = layers
+                            .iter()
+                            .filter_map(|&li| {
+                                doc.scene
+                                    .as_ref()
+                                    .and_then(|s| s.layers.get(li as usize))
+                                    .map(|l| l.name.clone())
+                            })
+                            .collect();
+                        doc.status = if names.len() == 1 {
+                            format!("已灰显其他图层，标亮图层「{}」", names[0])
+                        } else {
+                            format!("已灰显其他图层，标亮 {} 个图层", names.len())
+                        };
                     }
                     self.invalidate_view_cache(idx);
                 }
             }
             Cmd::ClearSelection => {
                 if let Some(doc) = self.active_mut() {
-                    doc.selected = None;
+                    doc.selected = Vec::new();
                     doc.pick_menu = None;
                 }
             }
@@ -722,8 +785,11 @@ impl CadviewApp {
                     for slot in &mut doc.layers_color_override {
                         *slot = None;
                     }
+                    for slot in &mut doc.highlighted_layers {
+                        *slot = false;
+                    }
                     doc.gray_mode = false;
-                    doc.status = String::from("已恢复全部图层原色");
+                    doc.status = String::from("已退出标亮并恢复全部图层原色");
                 }
                 self.invalidate_view_cache(idx);
             }
@@ -734,14 +800,14 @@ impl CadviewApp {
                         || doc.measure_kind != 0
                         || !doc.measure_pts.is_empty()
                         || doc.note_at.is_some()
-                        || doc.selected.is_some()
+                        || !doc.selected.is_empty()
                         || doc.pick_menu.is_some();
                     doc.hand_tool = false;
                     doc.measure_kind = 0;
                     doc.measure_pts.clear();
                     doc.note_at = None;
                     doc.note_input.clear();
-                    doc.selected = None;
+                    doc.selected = Vec::new();
                     doc.pick_menu = None;
                     doc.box_start = None;
                 }

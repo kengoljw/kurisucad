@@ -180,11 +180,29 @@ struct FrameCache {
     points_truncated: bool,
 }
 
-fn hash_layers(visible: &[bool], overrides: &[Option<[u8; 3]>], gray_mode: bool) -> u64 {
+/// 莫兰迪色系预置标亮色（灰调低饱和）：(名称, RGB)。
+pub(crate) const MORANDI_COLORS: &[(&str, [u8; 3])] = &[
+    ("\u{7070}\u{7d2b}", [140, 134, 148]),         // 藕灰
+    ("\u{8c64}\u{7eff}\u{7c89}", [172, 143, 137]), // 莫兰迪红
+    ("\u{96fe}\u{7070}", [126, 134, 132]),         // 青灰
+    ("\u{6a80}\u{5b50}\u{7eff}", [155, 127, 115]), // 豆沙
+    ("\u{9ec4}\u{660f}\u{7d3c}", [196, 168, 128]), // 卡其
+    ("\u{96fe}\u{84dd}\u{7070}", [120, 136, 152]), // 灰蓝
+];
+
+fn hash_layers(
+    visible: &[bool],
+    overrides: &[Option<[u8; 3]>],
+    gray_mode: bool,
+    highlighted: &[bool],
+    highlight_color: [u8; 3],
+) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     visible.hash(&mut h);
     overrides.hash(&mut h);
     gray_mode.hash(&mut h);
+    highlighted.hash(&mut h);
+    highlight_color.hash(&mut h);
     h.finish()
 }
 
@@ -247,6 +265,14 @@ struct PickMenu {
     just_opened: bool,
 }
 
+/// 左键拖拽框选模式：框选实体（默认）或框选缩放（Shift+拖拽）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum BoxMode {
+    #[default]
+    Select,
+    Zoom,
+}
+
 /// 每个标签页一份完整文档状态：场景、视图、图层显隐、查找和测量互不影响。
 struct TabState {
     id: u64,
@@ -265,8 +291,10 @@ struct TabState {
     gray_mode: bool,
     /// 标亮色（灰显时指定给感兴趣图层）。
     highlight_color: [u8; 3],
-    /// 当前选中的画布对象（按图层快捷显隐/标亮）。
-    selected: Option<markup::Selection>,
+    /// 当前选中的画布对象（可多选；空 = 无选择）。
+    selected: Vec<markup::Selection>,
+    /// 灰显模式下被标亮的图层（标亮色实时取 highlight_color）。
+    highlighted_layers: Vec<bool>,
     /// 点击重叠对象后的候选选择菜单。
     pick_menu: Option<PickMenu>,
     /// 已提交并保留在画布上的测量/文字标注。
@@ -281,8 +309,9 @@ struct TabState {
     /// 文字标注待确认位置与输入内容。
     note_at: Option<[f64; 2]>,
     note_input: String,
-    // 框选缩放起点（屏幕坐标）
+    // 框选起点（屏幕坐标）与模式：左键拖拽=框选实体，Shift+拖拽=框选缩放。
     box_start: Option<Pos2>,
+    box_mode: BoxMode,
     // 最近一次视图/指针交互时间：交互中降低绘制细节以保证流畅，停下后再补全
     last_interaction: std::time::Instant,
     // 同一视图的已构建绘制形状缓存（防重复构建）
@@ -322,7 +351,8 @@ impl TabState {
             layers_color_override: Vec::new(),
             gray_mode: false,
             highlight_color: [232, 78, 42],
-            selected: None,
+            selected: Vec::new(),
+            highlighted_layers: Vec::new(),
             pick_menu: None,
             annotations: Vec::new(),
             measure_text: String::new(),
@@ -332,6 +362,7 @@ impl TabState {
             note_at: None,
             note_input: String::new(),
             box_start: None,
+            box_mode: BoxMode::Select,
             last_interaction: std::time::Instant::now(),
             frame_cache: None,
             tile_scale: 0,
@@ -860,80 +891,98 @@ impl CadviewApp {
         if !self.view_pdf_picking && !self.view_pdf_open {
             let active = self.active_tab;
             if let Some(doc) = self.tabs.get(active) {
-                if doc.pick_menu.is_none() {
-                    if let Some(sel) = doc.selected {
-                        if let (Some(scene), Some(flat)) = (doc.scene.as_ref(), doc.flat.as_ref()) {
-                            let canvas = self.canvas_rect;
-                            if canvas.width() > 1.0 && canvas.height() > 1.0 {
+                if doc.pick_menu.is_none() && !doc.selected.is_empty() {
+                    if let (Some(scene), Some(flat)) = (doc.scene.as_ref(), doc.flat.as_ref()) {
+                        let canvas = self.canvas_rect;
+                        if canvas.width() > 1.0 && canvas.height() > 1.0 {
+                            // 多选时标题显示数量，悬浮条作用于所有选中对象涉及的图层。
+                            let title = if doc.selected.len() == 1 {
+                                let sel = doc.selected[0];
                                 let lname = scene
                                     .layers
                                     .get(sel.layer as usize)
                                     .map(|l| l.name.clone())
                                     .filter(|n| !n.is_empty())
                                     .unwrap_or_else(|| format!("图层 {}", sel.layer));
-                                let title = format!("已选{} · 图层 {}", sel.kind_label(), lname);
-                                let sel_rect = markup::selection_bbox(flat, sel).map(|b| {
-                                    let to_pos = |p: [f64; 2]| {
-                                        let s = doc.view.world_to_screen(p);
-                                        canvas.center() + Vec2::new(s[0], s[1])
-                                    };
-                                    Rect::from_two_pos(to_pos([b[0], b[1]]), to_pos([b[2], b[3]]))
-                                });
-                                let mut pos = canvas.left_top() + egui::vec2(12.0, 12.0);
-                                if let Some(r) = sel_rect {
-                                    let mut y = r.min.y - 78.0;
-                                    if y < canvas.top() + 8.0 {
-                                        y = r.max.y + 10.0;
-                                    }
-                                    pos = Pos2::new(
-                                        r.min.x.clamp(
-                                            canvas.left() + 8.0,
-                                            (canvas.right() - 340.0).max(canvas.left() + 8.0),
-                                        ),
-                                        y.clamp(
-                                            canvas.top() + 8.0,
-                                            (canvas.bottom() - 96.0).max(canvas.top() + 8.0),
-                                        ),
-                                    );
+                                format!("已选{} · 图层 {}", sel.kind_label(), lname)
+                            } else {
+                                format!("已选 {} 个对象", doc.selected.len())
+                            };
+                            // 定位用所有选中对象的世界包围盒并集。
+                            let mut union: Option<[f64; 4]> = None;
+                            for sel in &doc.selected {
+                                if let Some(b) = markup::selection_bbox(flat, scene, *sel) {
+                                    union = Some(match union {
+                                        None => b,
+                                        Some(u) => [
+                                            u[0].min(b[0]),
+                                            u[1].min(b[1]),
+                                            u[2].max(b[2]),
+                                            u[3].max(b[3]),
+                                        ],
+                                    });
                                 }
-                                let tab_id = doc.id;
-                                let area = egui::Area::new(egui::Id::unique((
-                                    "selection_toolbar",
-                                    tab_id,
-                                )))
-                                .order(egui::Order::Foreground)
-                                .fixed_pos(pos)
-                                .constrain_to(canvas)
-                                .show(ctx, |ui| {
-                                    egui::Frame::popup(ui.style())
-                                        .inner_margin(egui::Margin::symmetric(8, 6))
-                                        .show(ui, |ui| {
-                                            ui.set_max_width(360.0);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(title).strong(),
-                                                )
-                                                .wrap(),
-                                            );
-                                            ui.add_space(2.0);
-                                            ui.horizontal_wrapped(|ui| {
-                                                if ui.small_button("隐藏此层").clicked() {
-                                                    cmd = Some(Cmd::HideSelectedLayer);
-                                                }
-                                                if ui.small_button("仅显示").clicked() {
-                                                    cmd = Some(Cmd::IsolateSelectedLayer);
-                                                }
-                                                if ui.small_button("灰显并标亮").clicked() {
-                                                    cmd = Some(Cmd::HighlightSelectedLayer);
-                                                }
-                                                if ui.small_button("清除选择").clicked() {
-                                                    cmd = Some(Cmd::ClearSelection);
-                                                }
-                                            });
-                                        });
-                                });
-                                rect_out = area.response.rect;
                             }
+                            let sel_rect = union.map(|b| {
+                                let to_pos = |p: [f64; 2]| {
+                                    let s = doc.view.world_to_screen(p);
+                                    canvas.center() + Vec2::new(s[0], s[1])
+                                };
+                                Rect::from_two_pos(to_pos([b[0], b[1]]), to_pos([b[2], b[3]]))
+                            });
+                            let mut pos = canvas.left_top() + egui::vec2(12.0, 12.0);
+                            if let Some(r) = sel_rect {
+                                let mut y = r.min.y - 78.0;
+                                if y < canvas.top() + 8.0 {
+                                    y = r.max.y + 10.0;
+                                }
+                                pos = Pos2::new(
+                                    r.min.x.clamp(
+                                        canvas.left() + 8.0,
+                                        (canvas.right() - 340.0).max(canvas.left() + 8.0),
+                                    ),
+                                    y.clamp(
+                                        canvas.top() + 8.0,
+                                        (canvas.bottom() - 96.0).max(canvas.top() + 8.0),
+                                    ),
+                                );
+                            }
+                            let tab_id = doc.id;
+                            let area =
+                                egui::Area::new(egui::Id::unique(("selection_toolbar", tab_id)))
+                                    .order(egui::Order::Foreground)
+                                    .fixed_pos(pos)
+                                    .constrain_to(canvas)
+                                    .show(ctx, |ui| {
+                                        egui::Frame::popup(ui.style())
+                                            .inner_margin(egui::Margin::symmetric(8, 6))
+                                            .show(ui, |ui| {
+                                                ui.set_max_width(360.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(title).strong(),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                                ui.add_space(2.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    if ui.small_button("隐藏此层").clicked() {
+                                                        cmd = Some(Cmd::HideSelectedLayer);
+                                                    }
+                                                    if ui.small_button("仅显示").clicked() {
+                                                        cmd = Some(Cmd::IsolateSelectedLayer);
+                                                    }
+                                                    if ui.small_button("灰显并标亮").clicked()
+                                                    {
+                                                        cmd = Some(Cmd::HighlightSelectedLayer);
+                                                    }
+                                                    if ui.small_button("清除选择").clicked() {
+                                                        cmd = Some(Cmd::ClearSelection);
+                                                    }
+                                                });
+                                            });
+                                    });
+                            rect_out = area.response.rect;
                         }
                     }
                 }
@@ -1405,7 +1454,8 @@ impl CadviewApp {
                     let layer_n = scene.layers.len();
                     tab.layers_color_override = vec![None; layer_n];
                     tab.gray_mode = false;
-                    tab.selected = None;
+                    tab.highlighted_layers = vec![false; layer_n];
+                    tab.selected = Vec::new();
                     tab.pick_menu = None;
                     tab.annotations.clear();
                     tab.measure_text.clear();
@@ -2643,7 +2693,7 @@ impl eframe::App for CadviewApp {
                                 if ui
                                     .selectable_label(doc.gray_mode, "灰显")
                                     .on_hover_text(
-                                        "标准式样：灰显全部图层，仅标亮/指定颜色的图层按彩色显示",
+                                        "标准式样：灰显全部图层，仅标亮图层与指定颜色的图层按彩色显示",
                                     )
                                     .clicked()
                                 {
@@ -2652,20 +2702,56 @@ impl eframe::App for CadviewApp {
                                 let mut hc = doc.highlight_color;
                                 if ui
                                     .color_edit_button_srgb(&mut hc)
-                                    .on_hover_text("标亮颜色：灰显时用于“灰显并标亮”的图层")
+                                    .on_hover_text("标亮颜色：灰显模式下“标亮”图层使用的颜色（点右下方预置色可快速选用）")
                                     .changed()
                                 {
                                     highlight_color = Some(hc);
                                 }
                                 if ui
-                                    .small_button("清除标亮")
-                                    .on_hover_text("清除全部图层指定颜色并恢复原色显示")
+                                    .small_button("\u{6e05}\u{9664}\u{6807}\u{4eae}")
+                                    .on_hover_text("退出标亮：清除所有标亮图层，恢复原色显示")
                                     .clicked()
                                 {
                                     clear_overrides = true;
                                 }
                             });
-
+                            // 莫兰迪色系预置标亮色：低饱和、耐看的灰调。
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    egui::RichText::new("预置色").size(10.5).weak(),
+                                );
+                                for &(name, rgb) in crate::MORANDI_COLORS {
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(16.0, 16.0),
+                                        egui::Sense::click(),
+                                    );
+                                    let c = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                                    ui.painter().rect_filled(rect, 3.0, c);
+                                    let active = doc.highlight_color == rgb;
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        3.0,
+                                        Stroke::new(
+                                            if active { 2.0 } else { 1.0 },
+                                            if active {
+                                                ui.visuals().strong_text_color()
+                                            } else {
+                                                ui.visuals().widgets.noninteractive.bg_stroke.color
+                                            },
+                                        ),
+                                        egui::StrokeKind::Middle,
+                                    );
+                                    if resp
+                                        .on_hover_text(format!(
+                                            "{name}  #{:02X}{:02X}{:02X}",
+                                            rgb[0], rgb[1], rgb[2]
+                                        ))
+                                        .clicked()
+                                    {
+                                        highlight_color = Some(rgb);
+                                    }
+                                }
+                            });
                         }
                         ui.add_space(2.0);
                         ui.separator();
@@ -2855,15 +2941,22 @@ impl eframe::App for CadviewApp {
         if let Some(c) = highlight_color {
             if let Some(doc) = self.tabs.get_mut(active_idx) {
                 doc.highlight_color = c;
+                if doc.highlighted_layers.iter().any(|&h| h) {
+                    doc.status = format!("标亮颜色已改为 #{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+                }
             }
+            style_changed = true;
         }
         if clear_overrides {
             if let Some(doc) = self.tabs.get_mut(active_idx) {
                 for slot in &mut doc.layers_color_override {
                     *slot = None;
                 }
+                for slot in &mut doc.highlighted_layers {
+                    *slot = false;
+                }
                 doc.gray_mode = false;
-                doc.status = String::from("已恢复全部图层原色");
+                doc.status = String::from("已退出标亮并恢复全部图层原色");
             }
             style_changed = true;
         }
@@ -2890,9 +2983,14 @@ impl eframe::App for CadviewApp {
                 doc.gray_mode = true;
                 let n = doc.scene.as_ref().map_or(0, |s| s.layers.len());
                 doc.layers_color_override = vec![None; n];
-                let hc = doc.highlight_color;
-                if let Some(slot) = doc.layers_color_override.get_mut(layer_i) {
-                    *slot = Some(hc);
+                if doc.highlighted_layers.len() < n {
+                    doc.highlighted_layers.resize(n, false);
+                }
+                for slot in &mut doc.highlighted_layers {
+                    *slot = false;
+                }
+                if let Some(slot) = doc.highlighted_layers.get_mut(layer_i) {
+                    *slot = true;
                 }
                 if let Some(slot) = doc.layers_visible.get_mut(layer_i) {
                     *slot = true;
@@ -3241,11 +3339,17 @@ impl eframe::App for CadviewApp {
                 doc.last_interaction = std::time::Instant::now();
             }
 
-            // 框选缩放（左键拖拽矩形；手型/空格平移与测量模式除外）
+            // 框选（左键拖拽矩形选中实体；Shift+拖拽=框选缩放；手型/空格平移与测量模式除外）
             if !input_blocked && doc.measure_kind == 0 && !doc.hand_tool {
+                let shift_down = ui.input(|i| i.modifiers.shift);
                 if !space_down && response.drag_started() && ui.input(|i| i.pointer.primary_down())
                 {
                     doc.box_start = response.interact_pointer_pos();
+                    doc.box_mode = if shift_down {
+                        BoxMode::Zoom
+                    } else {
+                        BoxMode::Select
+                    };
                 }
                 if let Some(start) = doc.box_start {
                     if let Some(cur) = response.interact_pointer_pos() {
@@ -3265,7 +3369,12 @@ impl eframe::App for CadviewApp {
                         if let Some(cur) = response.interact_pointer_pos() {
                             let min = Pos2::new(start.x.min(cur.x), start.y.min(cur.y));
                             let max = Pos2::new(start.x.max(cur.x), start.y.max(cur.y));
-                            if max.x - min.x > 6.0 && max.y - min.y > 6.0 {
+                            let w = max.x - min.x > 6.0 && max.y - min.y > 6.0;
+                            if !w && doc.box_mode == BoxMode::Select {
+                                // 几乎点击（<6px 拖动）：egui 不触发 clicked()，这里补做拾取，避免手抖丢选择。
+                                let res = pick_at(doc, cur, rect.center());
+                                apply_pick(doc, res);
+                            } else if w {
                                 let to_rel = |p: Pos2| {
                                     [
                                         (p.x - rect.center().x) as f64,
@@ -3274,13 +3383,56 @@ impl eframe::App for CadviewApp {
                                 };
                                 let w1 = doc.view.screen_to_world(to_rel(min));
                                 let w2 = doc.view.screen_to_world(to_rel(max));
-                                let ww = (w2[0] - w1[0]).abs().max(1e-9);
-                                let hh = (w2[1] - w1[1]).abs().max(1e-9);
-                                doc.view.center = [(w1[0] + w2[0]) / 2.0, (w1[1] + w2[1]) / 2.0];
-                                doc.view.scale = ((rect.width() as f64 / ww)
-                                    .min(rect.height() as f64 / hh))
-                                .clamp(1e-3, 1e5);
-                                doc.last_interaction = std::time::Instant::now();
+                                if doc.box_mode == BoxMode::Zoom {
+                                    // Shift+拖拽：框选缩放。
+                                    let ww = (w2[0] - w1[0]).abs().max(1e-9);
+                                    let hh = (w2[1] - w1[1]).abs().max(1e-9);
+                                    doc.view.center =
+                                        [(w1[0] + w2[0]) / 2.0, (w1[1] + w2[1]) / 2.0];
+                                    doc.view.scale = ((rect.width() as f64 / ww)
+                                        .min(rect.height() as f64 / hh))
+                                    .clamp(1e-3, 1e5);
+                                    doc.last_interaction = std::time::Instant::now();
+                                } else {
+                                    // 左键拖拽：框选实体（世界包围盒相交即选中，含惰性块）。
+                                    let rw = [
+                                        w1[0].min(w2[0]),
+                                        w1[1].min(w2[1]),
+                                        w1[0].max(w2[0]),
+                                        w1[1].max(w2[1]),
+                                    ];
+                                    let picked = match (doc.flat.as_ref(), doc.scene.as_ref()) {
+                                        (Some(flat), Some(scene)) => {
+                                            let layers_visible = &doc.layers_visible;
+                                            let visible = |l: u16| {
+                                                layers_visible
+                                                    .get(l as usize)
+                                                    .copied()
+                                                    .unwrap_or(true)
+                                            };
+                                            let mut sel =
+                                                markup::pick_marquee(flat, scene, rw, &visible);
+                                            // 数量兜底：超大框选截断，避免一次选中几万对象拖垮界面。
+                                            if sel.len() > 500 {
+                                                sel.truncate(500);
+                                            }
+                                            Some(sel)
+                                        }
+                                        _ => None,
+                                    };
+                                    if let Some(sel) = picked {
+                                        let n = sel.len();
+                                        doc.selected = sel;
+                                        doc.pick_menu = None;
+                                        doc.status = if n == 0 {
+                                            String::from("框选范围内没有对象")
+                                        } else if n == 1 {
+                                            String::from("已选中 1 个对象")
+                                        } else {
+                                            format!("已选中 {n} 个对象")
+                                        };
+                                    }
+                                }
                             }
                         }
                         doc.box_start = None;
@@ -3311,7 +3463,7 @@ impl eframe::App for CadviewApp {
             }
             new_cursor_world = Some(hover_world);
 
-            // 普通模式点击拾取对象（用于快捷显隐/标亮所在图层）
+            // 普通模式点击拾取对象（用于快捷显隐/标亮所在图层）。
             if doc.measure_kind == 0
                 && !doc.hand_tool
                 && !input_blocked
@@ -3323,66 +3475,9 @@ impl eframe::App for CadviewApp {
                     .or_else(|| response.hover_pos());
                 if pos.map_or(false, |p| toolbar_block.contains(p)) {
                     // 点击选中对象悬浮工具条不穿透到画布
-                } else {
-                    let w = pos.map(|p| {
-                        doc.view.screen_to_world([
-                            (p.x - rect.center().x) as f64,
-                            (p.y - rect.center().y) as f64,
-                        ])
-                    });
-                    let (picked, menu) = {
-                        let mut picked = None;
-                        let mut menu = None;
-                        if let (Some(w), Some(flat), Some(scene)) =
-                            (w, doc.flat.as_ref(), doc.scene.as_ref())
-                        {
-                            let layers_visible = &doc.layers_visible;
-                            let visible =
-                                |l: u16| layers_visible.get(l as usize).copied().unwrap_or(true);
-                            let candidates = markup::pick_candidates(
-                                flat,
-                                w,
-                                8.0 / doc.view.scale.max(1e-12),
-                                &visible,
-                            );
-                            picked = candidates.first().map(|c| c.sel);
-                            if candidates.len() > 1 {
-                                let items: Vec<PickMenuItem> = candidates
-                                    .into_iter()
-                                    .take(24)
-                                    .map(|c| PickMenuItem {
-                                        sel: c.sel,
-                                        label: markup::describe_selection(flat, scene, c.sel),
-                                    })
-                                    .collect();
-                                menu = Some(PickMenu {
-                                    pos: pos.unwrap_or(rect.center()),
-                                    items,
-                                    just_opened: true,
-                                });
-                            }
-                        }
-                        (picked, menu)
-                    };
-                    doc.selected = picked;
-                    doc.pick_menu = menu;
-                    if let Some(pm) = &doc.pick_menu {
-                        doc.status = format!(
-                            "此处有 {} 个重叠对象，请在弹出菜单选择（当前高亮 {}）",
-                            pm.items.len(),
-                            picked.map(|s| s.kind_label()).unwrap_or("对象")
-                        );
-                    } else if let Some(sel) = picked {
-                        let lname = doc
-                            .scene
-                            .as_ref()
-                            .and_then(|s| s.layers.get(sel.layer as usize))
-                            .map(|l| l.name.clone())
-                            .unwrap_or_else(|| format!("图层 {}", sel.layer));
-                        doc.status = format!("已选中{}（图层 {}）", sel.kind_label(), lname);
-                    } else if doc.flat.is_some() {
-                        doc.status = String::from("未选中对象");
-                    }
+                } else if let Some(pos) = pos {
+                    let res = pick_at(doc, pos, rect.center());
+                    apply_pick(doc, res);
                 }
             }
 
@@ -3483,12 +3578,19 @@ impl eframe::App for CadviewApp {
                 let max_fills = 120usize;
                 let max_points = 800usize;
 
-                // 图层样式取色：显式覆盖色 > 灰显模式灰色 > 实体色/图层原色。
+                // 图层样式取色：显式覆盖色 > 灰显模式下的标亮层（当前标亮色）> 灰显模式灰色 > 实体色/图层原色。
                 let layer_overrides = &doc.layers_color_override;
                 let gray_mode = doc.gray_mode;
+                let highlighted_layers = &doc.highlighted_layers;
+                let highlight_rgb = doc.highlight_color;
                 let rgb_of = |l: u16, c: Option<[u8; 3]>| -> [u8; 3] {
                     if let Some(oc) = layer_overrides.get(l as usize).copied().flatten() {
                         oc
+                    } else if gray_mode
+                        && highlighted_layers.get(l as usize).copied().unwrap_or(false)
+                    {
+                        // 实时取当前标亮色：换色后已标亮的图层立刻跟着变。
+                        highlight_rgb
                     } else if gray_mode {
                         [136, 140, 146]
                     } else {
@@ -3518,6 +3620,8 @@ impl eframe::App for CadviewApp {
                         &doc.layers_visible,
                         &doc.layers_color_override,
                         doc.gray_mode,
+                        &doc.highlighted_layers,
+                        doc.highlight_color,
                     ),
                 };
                 let cache_hit = doc
@@ -3980,24 +4084,34 @@ impl eframe::App for CadviewApp {
                         );
                     }
                 }
-                if let Some(sel) = doc.selected {
-                    let sel_label = match scene
-                        .layers
-                        .get(sel.layer as usize)
-                        .map(|l| l.name.as_str())
-                        .filter(|n| !n.is_empty())
-                    {
-                        Some(lname) => format!("已选{} · {}", sel.kind_label(), lname),
-                        None => format!("已选{} · 图层 {}", sel.kind_label(), sel.layer),
-                    };
-                    markup::draw_selection(
-                        &clip_painter,
-                        center,
-                        &view,
-                        flat,
-                        sel,
-                        Some(&sel_label),
-                    );
+                if !doc.selected.is_empty() {
+                    // 多选：逐个绘制高亮；标签只给第一个对象（其余对象同样高亮）。
+                    for (si, sel) in doc.selected.iter().enumerate() {
+                        let sel_label = if doc.selected.len() == 1 {
+                            match scene
+                                .layers
+                                .get(sel.layer as usize)
+                                .map(|l| l.name.as_str())
+                                .filter(|n| !n.is_empty())
+                            {
+                                Some(lname) => format!("已选{} · {}", sel.kind_label(), lname),
+                                None => format!("已选{} · 图层 {}", sel.kind_label(), sel.layer),
+                            }
+                        } else if si == 0 {
+                            format!("已选 {} 个对象", doc.selected.len())
+                        } else {
+                            String::new()
+                        };
+                        markup::draw_selection(
+                            &clip_painter,
+                            center,
+                            &view,
+                            flat,
+                            scene,
+                            *sel,
+                            Some(&sel_label),
+                        );
+                    }
                 }
                 markup::draw_annotations(
                     &clip_painter,
@@ -4348,7 +4462,7 @@ impl eframe::App for CadviewApp {
         if let Some(doc) = self.tabs.get(self.active_tab) {
             if let Some(pm) = doc.pick_menu.clone() {
                 let tab_id = doc.id;
-                let current_selected = doc.selected;
+                let current_selected = doc.selected.first().copied();
                 let mut chosen: Option<PickMenuItem> = None;
                 let menu_pos = pm.pos + egui::vec2(6.0, 6.0);
                 let area = egui::Area::new(egui::Id::unique(("pick_overlap_menu", tab_id)))
@@ -4394,7 +4508,7 @@ impl eframe::App for CadviewApp {
                 let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
                 if let Some(doc) = self.tabs.get_mut(self.active_tab) {
                     if let Some(item) = chosen {
-                        doc.selected = Some(item.sel);
+                        doc.selected = vec![item.sel];
                         doc.pick_menu = None;
                         doc.status = format!("已选中：{}", item.label);
                     } else if pointer_clicked_outside || esc {
@@ -5077,6 +5191,74 @@ fn emit_flat_polyline(
     let dash = cv_render::linetype_pattern(lt_name).map(|p| cv_render::dash_px(&p, view.scale));
     draw_polyline(shapes, screen, color, w, dash.as_deref());
     true
+}
+
+/// 画布点击拾取：返回 (最优选择, 重叠选择菜单)。只读借用 doc，结果交给调用方写回。
+fn pick_at(
+    doc: &TabState,
+    pos: Pos2,
+    canvas_center: Pos2,
+) -> Option<(Option<markup::Selection>, Option<PickMenu>)> {
+    let flat = doc.flat.as_ref()?;
+    let scene = doc.scene.as_ref()?;
+    let w_rel = [
+        (pos.x - canvas_center.x) as f64,
+        (pos.y - canvas_center.y) as f64,
+    ];
+    let w = doc.view.screen_to_world(w_rel);
+    let layers_visible = &doc.layers_visible;
+    let visible = |l: u16| layers_visible.get(l as usize).copied().unwrap_or(true);
+    let candidates =
+        markup::pick_candidates(flat, scene, w, 8.0 / doc.view.scale.max(1e-12), &visible);
+    let picked = candidates.first().map(|c| c.sel);
+    let menu = if candidates.len() > 1 {
+        let items: Vec<PickMenuItem> = candidates
+            .into_iter()
+            .take(24)
+            .map(|c| PickMenuItem {
+                sel: c.sel,
+                label: markup::describe_selection(flat, scene, c.sel),
+            })
+            .collect();
+        Some(PickMenu {
+            pos,
+            items,
+            just_opened: true,
+        })
+    } else {
+        None
+    };
+    Some((picked, menu))
+}
+
+/// 把拾取结果写回文档（选中集合 + 重叠菜单 + 状态栏）。
+fn apply_pick(doc: &mut TabState, res: Option<(Option<markup::Selection>, Option<PickMenu>)>) {
+    match res {
+        Some((picked, menu)) => {
+            doc.selected = picked.into_iter().collect();
+            doc.pick_menu = menu;
+            if let Some(pm) = &doc.pick_menu {
+                doc.status = format!("此处有 {} 个重叠对象，请在弹出菜单选择", pm.items.len());
+            } else if let Some(sel) = picked {
+                let lname = doc
+                    .scene
+                    .as_ref()
+                    .and_then(|s| s.layers.get(sel.layer as usize))
+                    .map(|l| l.name.clone())
+                    .unwrap_or_else(|| format!("图层 {}", sel.layer));
+                doc.status = format!("已选中{}（图层 {}）", sel.kind_label(), lname);
+            } else if doc.flat.is_some() {
+                doc.status = String::from("未选中对象");
+            }
+        }
+        None => {
+            doc.selected.clear();
+            doc.pick_menu = None;
+            if doc.flat.is_some() {
+                doc.status = String::from("未选中对象");
+            }
+        }
+    }
 }
 
 fn commit_measurement(doc: &mut TabState, kind: u8) {

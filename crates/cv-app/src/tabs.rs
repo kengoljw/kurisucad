@@ -153,7 +153,7 @@ impl CadviewApp {
         doc.hand_tool = false;
         doc.measure_kind = 0;
         doc.measure_pts.clear();
-        doc.selected = None;
+        doc.selected = Vec::new();
         doc.pick_menu = None;
         doc.annotations.clear();
         doc.measure_text.clear();

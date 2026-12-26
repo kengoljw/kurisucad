@@ -13,6 +13,9 @@ pub struct Selection {
     pub kind: u8,
     pub index: usize,
     pub handle: u64,
+    /// 惰性块几何：Some 时 index 指块定义本地缓存内的下标，
+    /// 世界坐标需经 LazyKey.xf 变换；None 时 index 指 flat.* 全局数组。
+    pub lazy: Option<flatten::LazyKey>,
 }
 
 impl Selection {
@@ -223,8 +226,10 @@ pub struct PickCandidate {
 }
 
 /// 画布拾取候选：线/圆弧/文字/点在前，实心填充在后；按距离与类型排序。
+/// `scene` 仅用于惰性块几何：点击命中块实例时按需展开该块定义并在本地坐标系内命中测试。
 pub fn pick_candidates(
     flat: &flatten::FlatScene,
+    scene: &Scene,
     w: [f64; 2],
     tol: f64,
     visible: &dyn Fn(u16) -> bool,
@@ -241,7 +246,7 @@ pub fn pick_candidates(
         }
         if let Some(existing) = out
             .iter_mut()
-            .find(|c| c.sel.kind == sel.kind && c.sel.index == sel.index)
+            .find(|c| c.sel.kind == sel.kind && c.sel.index == sel.index && c.sel.lazy == sel.lazy)
         {
             if d2 < existing.d2 {
                 existing.d2 = d2;
@@ -271,6 +276,7 @@ pub fn pick_candidates(
                 kind: 0,
                 index: idx,
                 handle: pl.handle,
+                lazy: None,
             },
             min_d2,
             0,
@@ -304,6 +310,7 @@ pub fn pick_candidates(
                 kind: 1,
                 index: idx,
                 handle: ft.handle,
+                lazy: None,
             },
             dx * dx + dy * dy,
             1,
@@ -322,6 +329,7 @@ pub fn pick_candidates(
                 kind: 2,
                 index: idx,
                 handle: pt.handle,
+                lazy: None,
             },
             dist2(pt.at, w),
             1,
@@ -342,12 +350,102 @@ pub fn pick_candidates(
                     kind: 3,
                     index: idx,
                     handle: fill.handle,
+                    lazy: None,
                 },
                 tol2,
                 2,
             );
         }
     });
+    // 惰性块几何（大图按需展开）：把点击点逆变换到块本地坐标系，在本地缓存里做同样的命中测试。
+    // 本地距离按实例最小缩放折算回世界距离，保证与全量几何的排序口径一致。
+    if let Some(lazy) = &flat.lazy {
+        let margin = (tol * 4.0).max(1e-6);
+        let lq = [w[0] - margin, w[1] - margin, w[0] + margin, w[1] + margin];
+        let items = lazy.collect_visible(scene, lq, 1.0, 0.0, 512);
+        for item in items {
+            let key = item.key;
+            lazy.ensure_local(scene, &key);
+            let cache = lazy.local_cache.borrow();
+            let Some(prims) = cache.get(&key.cache_key()) else {
+                continue;
+            };
+            let xf = flatten::xf_from_bits(&key.xf);
+            let Some(local_w) = xf_inverse_apply(&xf, w) else {
+                continue;
+            };
+            let smin = xf.sx.abs().min(xf.sy.abs()).max(1e-9);
+            // 本地距离按实例最小缩放折算回世界距离，保证与全量几何的排序口径一致。
+            let d2_scale = smin * smin;
+            for (i, pl) in prims.polylines.iter().enumerate() {
+                if !visible(pl.layer) || pl.pts.len() < 2 {
+                    continue;
+                }
+                let mut min_d2 = f64::INFINITY;
+                for seg in pl.pts.windows(2) {
+                    let (d2, _) = cv_measure::point_to_segment(local_w, seg[0], seg[1]);
+                    if d2 < min_d2 {
+                        min_d2 = d2;
+                    }
+                }
+                push_unique(
+                    &mut out,
+                    tol2,
+                    Selection {
+                        layer: pl.layer,
+                        kind: 0,
+                        index: i,
+                        handle: pl.handle,
+                        lazy: Some(key),
+                    },
+                    min_d2 * d2_scale,
+                    0,
+                );
+            }
+            for (i, pt) in prims.points.iter().enumerate() {
+                if !visible(pt.layer) {
+                    continue;
+                }
+                let d2 = dist2(pt.at, local_w) * d2_scale;
+                if d2 > tol2 {
+                    continue;
+                }
+                push_unique(
+                    &mut out,
+                    tol2,
+                    Selection {
+                        layer: pt.layer,
+                        kind: 2,
+                        index: i,
+                        handle: pt.handle,
+                        lazy: Some(key),
+                    },
+                    d2,
+                    1,
+                );
+            }
+            for (i, fill) in prims.fills.iter().enumerate() {
+                if !visible(fill.layer) {
+                    continue;
+                }
+                if fill.loops.iter().any(|lp| point_in_polygon(local_w, lp)) {
+                    push_unique(
+                        &mut out,
+                        tol2,
+                        Selection {
+                            layer: fill.layer,
+                            kind: 3,
+                            index: i,
+                            handle: fill.handle,
+                            lazy: Some(key),
+                        },
+                        tol2,
+                        2,
+                    );
+                }
+            }
+        }
+    }
     out.sort_by(|a, b| {
         a.d2.total_cmp(&b.d2)
             .then_with(|| a.prio.cmp(&b.prio))
@@ -357,15 +455,181 @@ pub fn pick_candidates(
     out
 }
 
+/// 世界坐标点逆变换到块本地坐标（Xform = 先缩放再旋转再平移）。
+/// sx/sy 为 0（退化变换）时返回 None。
+fn xf_inverse_apply(xf: &cv_render::Xform, w: [f64; 2]) -> Option<[f64; 2]> {
+    if xf.sx.abs() < 1e-12 || xf.sy.abs() < 1e-12 {
+        return None;
+    }
+    let dx = w[0] - xf.tx;
+    let dy = w[1] - xf.ty;
+    Some([
+        (xf.cos * dx + xf.sin * dy) / xf.sx,
+        (-xf.sin * dx + xf.cos * dy) / xf.sy,
+    ])
+}
+
+/// 本地包围盒经仿射变换后的世界包围盒（旋转后取四角最小外接）。
+fn xf_bbox(xf: &cv_render::Xform, b: [f64; 4]) -> [f64; 4] {
+    let pts = [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]];
+    let mut out = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for p in pts {
+        let w = xf.apply(p);
+        out[0] = out[0].min(w[0]);
+        out[1] = out[1].min(w[1]);
+        out[2] = out[2].max(w[0]);
+        out[3] = out[3].max(w[1]);
+    }
+    out
+}
+
+fn bbox_intersects(a: [f64; 4], b: [f64; 4]) -> bool {
+    !(a[2] < b[0] || a[0] > b[2] || a[3] < b[1] || a[1] > b[3])
+}
+
+/// 框选：世界坐标矩形与实体包围盒相交即选中（含惰性块实例，按需展开）。
+/// 返回按 (kind, index) 去重后的选择列表，调用方负责截断与排序。
+pub fn pick_marquee(
+    flat: &flatten::FlatScene,
+    scene: &Scene,
+    rect_world: [f64; 4],
+    visible: &dyn Fn(u16) -> bool,
+) -> Vec<Selection> {
+    let mut out: Vec<Selection> = Vec::new();
+    let mut push = |sel: Selection| {
+        if out
+            .iter()
+            .any(|s| s.kind == sel.kind && s.index == sel.index && s.lazy == sel.lazy)
+        {
+            return;
+        }
+        out.push(sel);
+    };
+    flat.poly_bvh.for_each_in(rect_world, |idx| {
+        let pl = &flat.polylines[idx];
+        if visible(pl.layer) {
+            push(Selection {
+                layer: pl.layer,
+                kind: 0,
+                index: idx,
+                handle: pl.handle,
+                lazy: None,
+            });
+        }
+    });
+    flat.text_bvh.for_each_in(rect_world, |idx| {
+        let ft = &flat.texts[idx];
+        if visible(ft.layer) {
+            push(Selection {
+                layer: ft.layer,
+                kind: 1,
+                index: idx,
+                handle: ft.handle,
+                lazy: None,
+            });
+        }
+    });
+    flat.point_bvh.for_each_in(rect_world, |idx| {
+        let pt = &flat.points[idx];
+        if visible(pt.layer) {
+            push(Selection {
+                layer: pt.layer,
+                kind: 2,
+                index: idx,
+                handle: pt.handle,
+                lazy: None,
+            });
+        }
+    });
+    flat.fill_bvh.for_each_in(rect_world, |idx| {
+        let fill = &flat.fills[idx];
+        if visible(fill.layer) {
+            push(Selection {
+                layer: fill.layer,
+                kind: 3,
+                index: idx,
+                handle: fill.handle,
+                lazy: None,
+            });
+        }
+    });
+    if let Some(lazy) = &flat.lazy {
+        let items = lazy.collect_visible(scene, rect_world, 1.0, 0.0, 2048);
+        for item in items {
+            let key = item.key;
+            lazy.ensure_local(scene, &key);
+            let cache = lazy.local_cache.borrow();
+            let Some(prims) = cache.get(&key.cache_key()) else {
+                continue;
+            };
+            let xf = flatten::xf_from_bits(&key.xf);
+            for (i, pl) in prims.polylines.iter().enumerate() {
+                if !visible(pl.layer) {
+                    continue;
+                }
+                if bbox_intersects(xf_bbox(&xf, pl.bbox), rect_world) {
+                    push(Selection {
+                        layer: pl.layer,
+                        kind: 0,
+                        index: i,
+                        handle: pl.handle,
+                        lazy: Some(key),
+                    });
+                }
+            }
+            for (i, pt) in prims.points.iter().enumerate() {
+                if !visible(pt.layer) {
+                    continue;
+                }
+                let wpt = xf.apply(pt.at);
+                if wpt[0] >= rect_world[0]
+                    && wpt[0] <= rect_world[2]
+                    && wpt[1] >= rect_world[1]
+                    && wpt[1] <= rect_world[3]
+                {
+                    push(Selection {
+                        layer: pt.layer,
+                        kind: 2,
+                        index: i,
+                        handle: pt.handle,
+                        lazy: Some(key),
+                    });
+                }
+            }
+            for (i, fill) in prims.fills.iter().enumerate() {
+                if !visible(fill.layer) {
+                    continue;
+                }
+                if bbox_intersects(xf_bbox(&xf, fill.bbox), rect_world) {
+                    push(Selection {
+                        layer: fill.layer,
+                        kind: 3,
+                        index: i,
+                        handle: fill.handle,
+                        lazy: Some(key),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// 画布拾取：取最优候选（保留给快捷键/测试使用）。
 #[allow(dead_code)]
 pub fn pick_entity(
     flat: &flatten::FlatScene,
+    scene: &Scene,
     w: [f64; 2],
     tol: f64,
     visible: &dyn Fn(u16) -> bool,
 ) -> Option<Selection> {
-    pick_candidates(flat, w, tol, visible)
+    pick_candidates(flat, scene, w, tol, visible)
         .into_iter()
         .next()
         .map(|c| c.sel)
@@ -380,7 +644,29 @@ pub fn describe_selection(flat: &flatten::FlatScene, scene: &Scene, sel: Selecti
         .filter(|n| !n.is_empty())
         .map(|n| n.to_string())
         .unwrap_or_else(|| format!("图层 {}", sel.layer));
-    let detail = match sel.kind {
+    let detail = if let Some(key) = sel.lazy {
+        // 惰性块几何：从块定义本地缓存取几何做描述（文字在全局 flat.texts 里，惰性选择不会是文字）。
+        lazy_prim_detail(flat, scene, key, sel)
+    } else {
+        flat_prim_detail(flat, sel)
+    };
+    let kind = match sel.kind {
+        0 => "线/折线",
+        1 => "文字",
+        2 => "点",
+        3 => "填充",
+        _ => "对象",
+    };
+    if detail.is_empty() {
+        format!("{kind} · {layer} · 句柄 #{:X}", sel.handle)
+    } else {
+        format!("{kind} · {layer} · {detail} · #{:X}", sel.handle)
+    }
+}
+
+/// 全量平展几何的对象特征摘要。
+fn flat_prim_detail(flat: &flatten::FlatScene, sel: Selection) -> String {
+    match sel.kind {
         0 => flat
             .polylines
             .get(sel.index)
@@ -414,18 +700,37 @@ pub fn describe_selection(flat: &flatten::FlatScene, scene: &Scene, sel: Selecti
             .map(|f| format!("{} 条边界", f.loops.len()))
             .unwrap_or_default(),
         _ => String::new(),
+    }
+}
+
+/// 惰性块几何的对象特征摘要（本地缓存内下标）。
+fn lazy_prim_detail(
+    flat: &flatten::FlatScene,
+    scene: &Scene,
+    key: flatten::LazyKey,
+    sel: Selection,
+) -> String {
+    let Some(lazy) = &flat.lazy else {
+        return String::new();
     };
-    let kind = match sel.kind {
-        0 => "线/折线",
-        1 => "文字",
-        2 => "点",
-        3 => "填充",
-        _ => "对象",
+    lazy.ensure_local(scene, &key);
+    let cache = lazy.local_cache.borrow();
+    let Some(prims) = cache.get(&key.cache_key()) else {
+        return String::new();
     };
-    if detail.is_empty() {
-        format!("{kind} · {layer} · 句柄 #{:X}", sel.handle)
-    } else {
-        format!("{kind} · {layer} · {detail} · #{:X}", sel.handle)
+    match sel.kind {
+        0 => prims
+            .polylines
+            .get(sel.index)
+            .map(|pl| format!("块内 · {} 点", pl.pts.len()))
+            .unwrap_or_default(),
+        2 => String::from("块内点"),
+        3 => prims
+            .fills
+            .get(sel.index)
+            .map(|f| format!("块内 · {} 条边界", f.loops.len()))
+            .unwrap_or_default(),
+        _ => String::new(),
     }
 }
 
@@ -476,8 +781,16 @@ fn draw_highlight_line(painter: &Painter, pts: Vec<Pos2>, closed: bool) {
     }
 }
 
-/// 选中对象的屏幕/悬浮工具条定位用世界包围盒。
-pub fn selection_bbox(flat: &flatten::FlatScene, sel: Selection) -> Option<[f64; 4]> {
+/// 选中对象的屏幕/悬浮工具条定位用世界包围盒（惰性块几何经实例变换到世界坐标）。
+pub fn selection_bbox(
+    flat: &flatten::FlatScene,
+    scene: &Scene,
+    sel: Selection,
+) -> Option<[f64; 4]> {
+    if let Some(key) = sel.lazy {
+        let xf = lazy_xf(flat, scene, key)?;
+        return lazy_bbox(flat, scene, key, sel.kind, sel.index).map(|b| xf_bbox(&xf, b));
+    }
     match sel.kind {
         0 => flat.polylines.get(sel.index).map(|pl| pl.bbox),
         1 => flat.texts.get(sel.index).map(|ft| ft.bbox),
@@ -490,150 +803,231 @@ pub fn selection_bbox(flat: &flatten::FlatScene, sel: Selection) -> Option<[f64;
     }
 }
 
-/// 显示选中对象高亮（画在帧缓存形状之后）：亮橙描边、节点标记、外框与标签。
+/// 取惰性块实例的变换（确保本地缓存已展开）。
+fn lazy_xf(
+    flat: &flatten::FlatScene,
+    scene: &Scene,
+    key: flatten::LazyKey,
+) -> Option<cv_render::Xform> {
+    let lazy = flat.lazy.as_ref()?;
+    lazy.ensure_local(scene, &key);
+    Some(flatten::xf_from_bits(&key.xf))
+}
+
+/// 惰性块本地缓存内某类图元的本地包围盒。
+fn lazy_bbox(
+    flat: &flatten::FlatScene,
+    scene: &Scene,
+    key: flatten::LazyKey,
+    kind: u8,
+    index: usize,
+) -> Option<[f64; 4]> {
+    let lazy = flat.lazy.as_ref()?;
+    lazy.ensure_local(scene, &key);
+    let cache = lazy.local_cache.borrow();
+    let prims = cache.get(&key.cache_key())?;
+    match kind {
+        0 => prims.polylines.get(index).map(|pl| pl.bbox),
+        2 => prims
+            .points
+            .get(index)
+            .map(|pt| [pt.at[0], pt.at[1], pt.at[0], pt.at[1]]),
+        3 => prims.fills.get(index).map(|f| f.bbox),
+        _ => None,
+    }
+}
+
+/// 取选中对象的世界坐标折线（全量直接取，惰性块经实例变换）。
+/// 返回 (世界点列, 是否闭合, 世界包围盒)。
+fn selection_world_polylines(
+    flat: &flatten::FlatScene,
+    scene: &Scene,
+    sel: Selection,
+) -> Option<(Vec<[f64; 2]>, bool, [f64; 4])> {
+    if let Some(key) = sel.lazy {
+        let lazy = flat.lazy.as_ref()?;
+        lazy.ensure_local(scene, &key);
+        let cache = lazy.local_cache.borrow();
+        let prims = cache.get(&key.cache_key())?;
+        let xf = flatten::xf_from_bits(&key.xf);
+        let pl = prims.polylines.get(sel.index)?;
+        let pts: Vec<[f64; 2]> = pl.pts.iter().map(|p| xf.apply(*p)).collect();
+        let closed = pts.len() > 3 && dist2(pts[0], *pts.last().unwrap_or(&pts[0])) < 1e-18;
+        let bbox = xf_bbox(&xf, pl.bbox);
+        return Some((pts, closed, bbox));
+    }
+    let pl = flat.polylines.get(sel.index)?;
+    let closed = pl.pts.len() > 3 && dist2(pl.pts[0], *pl.pts.last().unwrap_or(&pl.pts[0])) < 1e-18;
+    Some((pl.pts.clone(), closed, pl.bbox))
+}
+
+/// 显示选中对象高亮（画在帧缓存形状之后）。
+/// 样式：柔和光晕 + 清晰描边 + 圆角外框 + 角标，浅色/深色主题都醒目。
 pub fn draw_selection(
     painter: &Painter,
     center: Pos2,
     view: &View,
     flat: &flatten::FlatScene,
+    scene: &Scene,
     sel: Selection,
     label: Option<&str>,
 ) {
     let accent = SELECTION_COLOR;
-    let casing = Color32::from_black_alpha(185);
-    let stroke = Stroke::new(2.6, accent);
     let mut sel_bbox: Option<Rect> = None;
+
+    // 统一取世界包围盒（惰性块经变换）。
+    let world_bbox = selection_bbox(flat, scene, sel);
+
     match sel.kind {
         0 => {
-            if let Some(pl) = flat.polylines.get(sel.index) {
-                let pts: Vec<Pos2> = pl
-                    .pts
-                    .iter()
-                    .map(|p| world_to_pos(center, view, *p))
-                    .collect();
-                let closed = pl.pts.len() > 3
-                    && dist2(pl.pts[0], *pl.pts.last().unwrap_or(&pl.pts[0])) < 1e-18;
-                draw_highlight_line(painter, pts, closed);
-                sel_bbox = Some(bbox_screen(center, view, pl.bbox));
+            if let Some((pts, closed, _)) = selection_world_polylines(flat, scene, sel) {
+                let screen: Vec<Pos2> =
+                    pts.iter().map(|p| world_to_pos(center, view, *p)).collect();
+                draw_highlight_line(painter, screen, closed);
             }
         }
         1 => {
+            // 文字：全量在 flat.texts，惰性选择不会是文字（块内文字已全局展开）。
             if let Some(ft) = flat.texts.get(sel.index) {
                 let r = bbox_screen(center, view, ft.bbox);
-                let clip = painter.clip_rect();
-                let wash_ok = r.width() < 1400.0
-                    && r.height() < 900.0
-                    && r.width() * r.height() < clip.width() * clip.height() * 0.45;
-                if wash_ok {
-                    let wash =
-                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46);
-                    painter.rect_filled(r.expand(3.0), 2.0, wash);
-                }
-                painter.rect_stroke(
-                    r.expand(3.0),
-                    2.0,
-                    Stroke::new(5.0, casing),
-                    egui::StrokeKind::Middle,
-                );
-                painter.rect_stroke(
-                    r.expand(3.0),
-                    2.0,
-                    Stroke::new(2.6, accent),
-                    egui::StrokeKind::Middle,
-                );
-                for c in [
-                    r.left_top() - Vec2::splat(3.0),
-                    r.right_top() + Vec2::new(3.0, -3.0),
-                    r.right_bottom() + Vec2::splat(3.0),
-                    r.left_bottom() + Vec2::new(-3.0, 3.0),
-                ] {
-                    painter.rect_filled(Rect::from_center_size(c, Vec2::splat(6.0)), 0.0, accent);
-                }
+                draw_selection_frame(painter, r, accent);
                 sel_bbox = Some(r);
             }
         }
         2 => {
-            if let Some(pt) = flat.points.get(sel.index) {
-                let p = world_to_pos(center, view, pt.at);
-                let ring = Rect::from_center_size(p, Vec2::splat(15.0));
-                painter.rect_stroke(
-                    ring,
-                    2.0,
-                    Stroke::new(5.0, casing),
-                    egui::StrokeKind::Middle,
-                );
-                painter.rect_stroke(ring, 2.0, stroke, egui::StrokeKind::Middle);
-                let cross = [
-                    [p - Vec2::new(13.0, 0.0), p + Vec2::new(13.0, 0.0)],
-                    [p - Vec2::new(0.0, 13.0), p + Vec2::new(0.0, 13.0)],
-                ];
-                for seg in cross {
-                    painter.line_segment(seg, Stroke::new(4.6, casing));
-                    painter.line_segment(seg, stroke);
-                }
-                sel_bbox = Some(ring);
+            let at_world = if let Some(key) = sel.lazy {
+                let Some(lazy) = flat.lazy.as_ref() else {
+                    return;
+                };
+                lazy.ensure_local(scene, &key);
+                let cache = lazy.local_cache.borrow();
+                let Some(prims) = cache.get(&key.cache_key()) else {
+                    return;
+                };
+                let xf = flatten::xf_from_bits(&key.xf);
+                prims.points.get(sel.index).map(|pt| xf.apply(pt.at))
+            } else {
+                flat.points.get(sel.index).map(|pt| pt.at)
+            };
+            if let Some(at) = at_world {
+                let p = world_to_pos(center, view, at);
+                draw_point_highlight(painter, p, accent);
+                sel_bbox = Some(Rect::from_center_size(p, Vec2::splat(18.0)));
             }
         }
         3 => {
-            if let Some(fill) = flat.fills.get(sel.index) {
-                let b = bbox_screen(center, view, fill.bbox);
-                let clip = painter.clip_rect();
-                if b.width() * b.height() < clip.width() * clip.height() * 0.45 {
-                    let wash =
-                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 34);
-                    painter.rect_filled(b, 0.0, wash);
+            // 填充：全量取 loops；惰性块取本地 loops 经变换。
+            let loops_world: Vec<Vec<[f64; 2]>> = if let Some(key) = sel.lazy {
+                let Some(lazy) = flat.lazy.as_ref() else {
+                    return;
+                };
+                lazy.ensure_local(scene, &key);
+                let cache = lazy.local_cache.borrow();
+                let Some(prims) = cache.get(&key.cache_key()) else {
+                    return;
+                };
+                let xf = flatten::xf_from_bits(&key.xf);
+                match prims.fills.get(sel.index) {
+                    Some(f) => f
+                        .loops
+                        .iter()
+                        .map(|lp| lp.iter().map(|p| xf.apply(*p)).collect())
+                        .collect(),
+                    None => return,
                 }
-                for lp in &fill.loops {
+            } else {
+                match flat.fills.get(sel.index) {
+                    Some(f) => f.loops.clone(),
+                    None => return,
+                }
+            };
+            if let Some(b) = world_bbox {
+                let r = bbox_screen(center, view, b);
+                let clip = painter.clip_rect();
+                if r.width() * r.height() < clip.width() * clip.height() * 0.45 {
+                    let wash =
+                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 30);
+                    painter.rect_filled(r, 2.0, wash);
+                }
+                for lp in &loops_world {
                     let pts: Vec<Pos2> =
                         lp.iter().map(|p| world_to_pos(center, view, *p)).collect();
                     draw_highlight_line(painter, pts, true);
                 }
-                sel_bbox = Some(b);
+                sel_bbox = Some(r);
             }
         }
         _ => {}
     }
+
+    // 外框 + 标签（所有类型统一）。
     if let Some(rect) = sel_bbox {
-        painter.rect_stroke(
-            rect.expand(4.0),
-            2.0,
-            Stroke::new(
-                1.2,
-                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 190),
-            ),
-            egui::StrokeKind::Middle,
-        );
+        draw_selection_frame(painter, rect, accent);
         if let Some(text) = label {
             if !text.is_empty() {
-                let galley = painter.layout_no_wrap(
-                    text.to_string(),
-                    FontId::proportional(12.0),
-                    Color32::BLACK,
-                );
-                let size = galley.size() + Vec2::new(12.0, 5.0);
-                let clip = painter.clip_rect();
-                let mut pos = Pos2::new(rect.min.x - 4.0, rect.min.y - size.y - 6.0);
-                if pos.y < clip.top() + 2.0 {
-                    pos.y = rect.max.y + 6.0;
-                }
-                if pos.x < clip.left() + 2.0 {
-                    pos.x = clip.left() + 2.0;
-                }
-                if pos.x + size.x > clip.right() - 2.0 {
-                    pos.x = (clip.right() - size.x - 2.0).max(clip.left() + 2.0);
-                }
-                let chip = Rect::from_min_size(pos, size);
-                painter.rect_filled(chip, 3.0, accent);
-                painter.rect_stroke(
-                    chip,
-                    3.0,
-                    Stroke::new(1.0, Color32::from_black_alpha(150)),
-                    egui::StrokeKind::Middle,
-                );
-                painter.galley(chip.min + Vec2::new(6.0, 2.0), galley, Color32::BLACK);
+                draw_selection_label(painter, rect, text, accent);
             }
         }
     }
+}
+
+/// 选中外框：圆角细描边 + 四角小方块，替代原来的生硬矩形。
+fn draw_selection_frame(painter: &Painter, rect: Rect, accent: Color32) {
+    let r = rect.expand(3.0);
+    let casing = Color32::from_black_alpha(170);
+    painter.rect_stroke(r, 3.0, Stroke::new(4.5, casing), egui::StrokeKind::Middle);
+    painter.rect_stroke(r, 3.0, Stroke::new(1.4, accent), egui::StrokeKind::Middle);
+    // 四角小方块标记。
+    let s = 3.0;
+    for c in [
+        r.left_top(),
+        Pos2::new(r.right(), r.top()),
+        r.right_bottom(),
+        Pos2::new(r.left(), r.bottom()),
+    ] {
+        painter.rect_filled(Rect::from_center_size(c, Vec2::splat(s * 2.0)), 1.0, accent);
+    }
+}
+
+/// 点对象高亮：圆环 + 十字。
+fn draw_point_highlight(painter: &Painter, p: Pos2, accent: Color32) {
+    let casing = Color32::from_black_alpha(170);
+    painter.circle_stroke(p, 7.0, Stroke::new(4.5, casing));
+    painter.circle_stroke(p, 7.0, Stroke::new(1.4, accent));
+    for seg in [
+        [p - Vec2::new(10.0, 0.0), p + Vec2::new(10.0, 0.0)],
+        [p - Vec2::new(0.0, 10.0), p + Vec2::new(0.0, 10.0)],
+    ] {
+        painter.line_segment(seg, Stroke::new(4.0, casing));
+        painter.line_segment(seg, Stroke::new(1.2, accent));
+    }
+}
+
+/// 选中标签：深色半透明圆角底 + 亮色文字，放在包围盒上方（放不下则放下方）。
+fn draw_selection_label(painter: &Painter, rect: Rect, text: &str, accent: Color32) {
+    let galley =
+        painter.layout_no_wrap(text.to_string(), FontId::proportional(11.5), Color32::WHITE);
+    let size = galley.size() + Vec2::new(12.0, 5.0);
+    let clip = painter.clip_rect();
+    let mut pos = Pos2::new(rect.min.x - 4.0, rect.min.y - size.y - 7.0);
+    if pos.y < clip.top() + 2.0 {
+        pos.y = rect.max.y + 7.0;
+    }
+    if pos.x < clip.left() + 2.0 {
+        pos.x = clip.left() + 2.0;
+    }
+    if pos.x + size.x > clip.right() - 2.0 {
+        pos.x = (clip.right() - size.x - 2.0).max(clip.left() + 2.0);
+    }
+    let chip = Rect::from_min_size(pos, size);
+    painter.rect_filled(chip, 3.0, Color32::from_black_alpha(190));
+    painter.rect_stroke(
+        chip,
+        3.0,
+        Stroke::new(1.0, accent.gamma_multiply(0.7)),
+        egui::StrokeKind::Middle,
+    );
+    painter.galley(chip.min + Vec2::new(6.0, 2.5), galley, Color32::WHITE);
 }
 
 /// 绘制已提交的标注（测量结果与文字标注）。
@@ -778,14 +1172,15 @@ mod tests {
     #[test]
     fn picks_line_and_snaps_midpoint() {
         let flat = flat_one_line();
-        let sel = pick_entity(&flat, [50.0, 0.05], 0.5, &|_| true).unwrap();
+        let scene = Scene::default();
+        let sel = pick_entity(&flat, &scene, [50.0, 0.05], 0.5, &|_| true).unwrap();
         assert_eq!(sel.kind, 0);
         assert_eq!(sel.layer, 3);
         assert_eq!(sel.handle, 0x10);
         // 中点优先级高于最近点
         assert_eq!(find_snap(&flat, [50.0, 0.1], 0.5), Some([50.0, 0.0]));
         // 隐藏图层不可拾取
-        assert!(pick_entity(&flat, [50.0, 0.05], 0.5, &|l| l != 3).is_none());
+        assert!(pick_entity(&flat, &scene, [50.0, 0.05], 0.5, &|l| l != 3).is_none());
     }
 
     #[test]
@@ -801,7 +1196,8 @@ mod tests {
             let p = flat.points[i].at;
             [p[0], p[1], p[0], p[1]]
         });
-        let cands = pick_candidates(&flat, [50.0, 0.02], 0.5, &|_| true);
+        let scene = Scene::default();
+        let cands = pick_candidates(&flat, &scene, [50.0, 0.02], 0.5, &|_| true);
         assert!(cands.len() >= 2);
         // 最近的是点，其次是线，但都出现在重叠菜单里
         assert!(cands
@@ -811,7 +1207,7 @@ mod tests {
             .iter()
             .any(|c| c.sel.kind == 2 && c.sel.handle == 0x12));
         // 隐藏图层排除
-        let hidden = pick_candidates(&flat, [50.0, 0.02], 0.5, &|l| l != 3);
+        let hidden = pick_candidates(&flat, &scene, [50.0, 0.02], 0.5, &|l| l != 3);
         assert!(!hidden.iter().any(|c| c.sel.kind == 0));
     }
 
@@ -827,5 +1223,87 @@ mod tests {
         assert!(circle.text.contains("R 1.000"));
         let poly = make_measurement(5, &[[0.0, 0.0], [3.0, 0.0], [3.0, 4.0]]).unwrap();
         assert!(poly.text.contains("总长 7.000"));
+    }
+
+    /// 惰性块几何拾取回归：用真实大样本（T3_NDJSON 指向 cv-cli scene 导出的 ndjson）验证
+    /// pick_candidates 能命中按需展开的块内容。未设置环境变量时跳过。
+    #[test]
+    fn picks_lazy_block_geometry() {
+        let Ok(path) = std::env::var("T3_NDJSON") else {
+            eprintln!("skip: T3_NDJSON not set");
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            eprintln!("skip: cannot read {path}");
+            return;
+        };
+        let scene = cv_scene::parse_scene(&text).expect("parse scene");
+        let flat = cv_flatten::flatten(&scene);
+        let Some(lazy) = flat.lazy.as_ref() else {
+            panic!("expected lazy geometry for {path}");
+        };
+        // 取全图包围盒，收集第一个可见惰性实例，确保其本地几何已展开。
+        let b = flatten::flat_bounds(&flat).expect("bounds");
+        let items = lazy.collect_visible(&scene, b, 1.0, 0.0, 64);
+        assert!(!items.is_empty(), "no lazy items visible");
+        let key = items[0].key;
+        lazy.ensure_local(&scene, &key);
+        // 提取第一条折线的世界端点后释放缓存借用，避免与后续 pick 的借用冲突。
+        let (wa, wb) = {
+            let cache = lazy.local_cache.borrow();
+            let prims = cache.get(&key.cache_key()).expect("lazy prims");
+            let pl = prims
+                .polylines
+                .iter()
+                .find(|p| p.pts.len() >= 2)
+                .expect("polyline");
+            let xf = cv_flatten::xf_from_bits(&key.xf);
+            (xf.apply(pl.pts[0]), xf.apply(pl.pts[1]))
+        };
+        let w = [(wa[0] + wb[0]) / 2.0, (wa[1] + wb[1]) / 2.0];
+        let tol = 4.0f64.max(4.0 / 100.0);
+        let cands = pick_candidates(&flat, &scene, w, tol, &|_| true);
+        assert!(
+            cands.iter().any(|c| c.sel.lazy == Some(key)),
+            "expected lazy candidate near {:?}, got {} candidates",
+            w,
+            cands.len()
+        );
+        // 框选：包住整条折线的世界包围盒，必须选中该惰性折线。
+        let wb = {
+            let cache = lazy.local_cache.borrow();
+            let prims = cache.get(&key.cache_key()).expect("lazy prims");
+            let pl = prims
+                .polylines
+                .iter()
+                .find(|p| p.pts.len() >= 2)
+                .expect("polyline");
+            let xf = cv_flatten::xf_from_bits(&key.xf);
+            xf_bbox_local(&xf, pl.bbox)
+        };
+        let sel = pick_marquee(&flat, &scene, wb, &|_| true);
+        assert!(
+            sel.iter().any(|s| s.lazy == Some(key) && s.kind == 0),
+            "marquee should select lazy polyline"
+        );
+    }
+
+    /// 本地包围盒经实例变换后的世界包围盒（测试用，与 markup 内部 xf_bbox 等价）。
+    fn xf_bbox_local(xf: &cv_render::Xform, b: [f64; 4]) -> [f64; 4] {
+        let pts = [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]];
+        let mut out = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for p in pts {
+            let w = xf.apply(p);
+            out[0] = out[0].min(w[0]);
+            out[1] = out[1].min(w[1]);
+            out[2] = out[2].max(w[0]);
+            out[3] = out[3].max(w[1]);
+        }
+        out
     }
 }
