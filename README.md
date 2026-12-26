@@ -26,7 +26,7 @@ kurisucad 把这件事做成一个绿色文件夹。解压，双击 `cadview.exe
 
 ## 打开就能看
 
-DWG R9–R2018+（AC1004–AC1032）和 DXF（ASCII / 二进制）都能直接打开。AutoCAD 2018 引入 AC1032 后未再更换 DWG 格式，2019–2027+ 的存盘同为 AC1032，所以能一路开到 2027；若将来出现 AC1033+ 新格式，会明确提示「版本高于当前支持」而不是报损坏。解析交给随包的 `gocad.exe` 侧车，界面用 Rust + egui 写，渲染走 OpenGL（glow 后端），不依赖 WebView2，也不依赖 VC 运行库。
+DWG R9–R2018+（AC1004–AC1032）和 DXF（ASCII / 二进制）都能直接打开。AutoCAD 2018 引入 AC1032 后未再更换 DWG 格式，2019–2027+ 的存盘同为 AC1032，所以能一路开到 2027；若将来出现 AC1033+ 新格式，会明确提示「版本高于当前支持」而不是报损坏。解析交给随包的 `gocad.exe` 侧车，界面用 Rust + egui 写、绘制走 glow（OpenGL）后端，几何离散在 CPU（逐帧只做投影与剔除），不依赖 WebView2，也不依赖 VC 运行库。
 
 加载时一次把块引用、块属性、文字都展开成世界坐标：之后每帧只做投影和剔除，大坐标（测量坐标 x≈3.5e6 那种）先减锚点在 f64 里算完再转 f32，不会抖。圆、椭圆、带凸度的多段线按约 64 段离散；线型统一细线，亮背景上过亮的颜色自动压暗，深色主题下黑线转浅栗白。
 
@@ -145,7 +145,7 @@ cargo build --release -p cv-app --bin cadview
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
-仓库结构：`crates/` 下 9 个 Rust crate（`cv-core` 数据模型、`cv-scene` NDJSON 解析、`cv-engine` 侧车调度、`cv-render` 几何离散、`cv-measure` 测量、`cv-search` 查找、`cv-export` 导出参数、`cv-app` 界面、`cv-cli` 无界面验证），`vendor-engine/` 是 go-cad 子树加 `cmd/cadscene`，`packaging/` 是使用说明、第三方声明和文件关联脚本。
+仓库结构：`crates/` 下 8 个 Rust crate（`cv-core` 数据模型、`cv-scene` NDJSON 解析、`cv-engine` 侧车调度、`cv-render` 几何离散、`cv-measure` 测量、`cv-search` 查找、`cv-app` 界面、`cv-cli` 无界面验证），`vendor-engine/` 是 go-cad 子树加 `cmd/cadscene`，`packaging/` 是使用说明、第三方声明和文件关联脚本。
 
 ## 许可
 
