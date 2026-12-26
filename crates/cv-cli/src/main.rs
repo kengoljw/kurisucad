@@ -129,7 +129,23 @@ fn main() {
                         // 统计全局包围盒（遍历顶层定义中的 face/edge 边界）
                         let mut min = [f64::INFINITY; 3];
                         let mut max = [f64::NEG_INFINITY; 3];
+                        let (mut n_edges, mut n_faces, mut n_inst, mut n_arcs, mut n_texts) =
+                            (0usize, 0usize, 0usize, 0usize, 0usize);
+                        let (mut n_soft, mut n_hidden_edges) = (0usize, 0usize);
                         for def in model.definitions.values() {
+                            n_edges += def.edges.len();
+                            n_faces += def.faces.len();
+                            n_inst += def.instances.len();
+                            n_arcs += def.arcs.len();
+                            n_texts += def.texts.len();
+                            for e in def.edges.values() {
+                                if e.soft || e.smooth {
+                                    n_soft += 1;
+                                }
+                                if e.hidden {
+                                    n_hidden_edges += 1;
+                                }
+                            }
                             for v in def.vertices.values() {
                                 min[0] = min[0].min(v.x);
                                 min[1] = min[1].min(v.y);
@@ -176,6 +192,13 @@ fn main() {
                                 "version": model.version,
                                 "definitions": model.definitions.len(),
                                 "layers": model.layers.len(),
+                                "edges": n_edges,
+                                "soft_edges": n_soft,
+                                "hidden_edges": n_hidden_edges,
+                                "faces": n_faces,
+                                "instances": n_inst,
+                                "arcs": n_arcs,
+                                "texts": n_texts,
                                 "bbox_min": min,
                                 "bbox_max": max,
                                 "bbox_size": [max[0]-min[0], max[1]-min[1], max[2]-min[2]],
