@@ -261,6 +261,21 @@ CADVIEW_GOCAD='D:\liang.jiwei\Documents\kurisuCAD\gocad.exe' \
   （K1 19528 实体/18444 文本，t3 42614 实体/61092 文本）；Linux 交叉 `cargo check` 通过；
   `scripts/package.ps1` 重新打包+冒烟通过（11.63 MB / 5.22 MB）。
 
+### P2 收尾（2026-12-26，M6/M3/L4/L6/U3）
+- **M6 单实例管道**：管道名在会话 ID 后追加 16 位随机后缀，token 文件写入 `nonce\n后缀`
+  两行（旧单行文件向后兼容）；新增 `token_file_parsing_supports_new_and_legacy_format`
+  与 `pipe_name_contains_random_suffix` 两个单测。
+- **M3 文件关联批处理**：注册时备份、取消时还原改由 PowerShell 读写注册表默认值，
+  避免含空格/引号/`&` 的命令串被 cmd 二次解析；实测目录名含 `&`、值含
+  `"C:\Program Files\AutoCAD & Co\acad.exe" "%1"` 的备份与还原结果完全一致。
+- **L4 版本文案归口**：`AC1032_YEARS` 成为代码内唯一年份来源（版本标签与关于页共用），
+  注释提示同步 README 与使用说明。
+- **U3 帮助说明**：关于页补充「文字最大绘制 400 px（超大字号封顶）」。
+- **L6 记录脱敏**：`docs/haochen-test/verify-20261224.json` 的 `file` 字段改为文件名，
+  去除本机绝对路径；`check_HAOCHEN-TEST.py` 仍通过。
+- 验证：`cargo test --workspace` 全过（cv-app 19 项）；Linux 交叉 check 通过；
+  `scripts/package.ps1` 重新打包+冒烟通过（11.63 MB / 5.23 MB）。
+
 ## 回滚
 
 本记录是新增测试留档，不影响程序数据；回滚命令如下（已在临时副本上实跑验证）：

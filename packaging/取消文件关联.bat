@@ -4,12 +4,7 @@ rem 若存在 data\assoc-backup.txt（注册时备份的原关联），先还原再删除备份。
 setlocal
 set "BACKUP=%~dp0data\assoc-backup.txt"
 if exist "%BACKUP%" (
-  for /f "usebackq tokens=1,* delims==" %%A in ("%BACKUP%") do (
-    if /i not "%%A"=="#" (
-      if /i "%%A"=="dwg" call :restore_one dwg "%%B"
-      if /i "%%A"=="dxf" call :restore_one dxf "%%B"
-    )
-  )
+  call :restore_backup
   del "%BACKUP%" >nul 2>nul
 ) else (
   reg delete "HKCU\Software\Classes\.dwg" /f >nul 2>nul
@@ -21,12 +16,7 @@ echo 已取消 DWG/DXF 文件关联。
 pause
 exit /b 0
 
-:restore_one
-set "EXT=%~1"
-set "VAL=%~2"
-if /i "%VAL%"=="__NONE__" (
-  reg delete "HKCU\Software\Classes\.%EXT%" /f >nul 2>nul
-) else (
-  reg add "HKCU\Software\Classes\.%EXT%" /ve /t REG_SZ /d "%VAL%" /f >nul
-)
+:restore_backup
+rem 通过 PowerShell 还原原默认值，避免含空格/引号/& 的命令串被 cmd 二次解析。
+powershell -NoProfile -Command "$lines = Get-Content -LiteralPath $env:BACKUP -Encoding Default; foreach ($line in $lines) { $p = $line -split '=', 2; if ($p.Count -eq 2 -and ($p[0] -eq 'dwg' -or $p[0] -eq 'dxf')) { $k = 'Registry::HKEY_CURRENT_USER\Software\Classes\.' + $p[0]; if ($p[1] -eq '__NONE__') { Remove-Item -LiteralPath $k -ErrorAction SilentlyContinue } else { if (-not (Test-Path -LiteralPath $k)) { New-Item -Path $k -Force | Out-Null }; Set-ItemProperty -LiteralPath $k -Name '(default)' -Value $p[1] } } }"
 exit /b 0

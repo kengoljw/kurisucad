@@ -1,4 +1,4 @@
-//! 单实例：命名管道 `\\.\pipe\cadview-<会话ID>`。
+//! 单实例：命名管道 `\\.\pipe\cadview-<会话ID>-<随机后缀>`，握手 nonce 与随机后缀写在用户目录 token 文件。
 //!
 //! - 首次启动：建管道并在后台线程监听，收到第二实例发来的文件路径就转给窗口。
 //! - 二次启动：把命令行文件路径写进已有实例的管道后退出（由调用方决定退出）。
@@ -91,7 +91,7 @@ mod imp {
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const OPEN_EXISTING: u32 = 3;
 
-    fn pipe_name() -> Vec<u16> {
+    fn session_id() -> u32 {
         let mut sid: u32 = 0;
         unsafe {
             let pid = GetCurrentProcessId();
@@ -99,8 +99,34 @@ mod imp {
                 sid = 0;
             }
         }
-        let s = format!("\\\\.\\pipe\\cadview-{sid}");
+        sid
+    }
+
+    fn pipe_name(suffix: &str) -> Vec<u16> {
+        let sid = session_id();
+        let s = if suffix.is_empty() {
+            format!("\\\\.\\pipe\\cadview-{sid}")
+        } else {
+            format!("\\\\.\\pipe\\cadview-{sid}-{suffix}")
+        };
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// token 文件格式：第一行随机 nonce，第二行管道名随机后缀（旧版单行文件向后兼容）。
+    fn parse_token_file(raw: &str) -> Option<(String, String)> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let (token, suffix) = match raw.split_once('\n') {
+            Some((t, s)) => (t.trim(), s.trim()),
+            None => (raw, ""),
+        };
+        if token.is_empty() {
+            None
+        } else {
+            Some((token.to_string(), suffix.to_string()))
+        }
     }
 
     fn token_path() -> std::path::PathBuf {
@@ -194,22 +220,26 @@ mod imp {
     }
 
     pub fn acquire(forward_path: Option<&str>) -> Outcome {
-        let name = pipe_name();
         // 先尝试作为客户端连接已有实例（没有文件参数也探测：避免开出第二个空窗口）。
         let probe = forward_path.unwrap_or("");
-        if let Ok(tok) = std::fs::read_to_string(token_path()) {
-            let tok = tok.trim();
-            let msg = format!("{tok}\n{probe}");
-            if !tok.is_empty() && write_to_existing(&name, &msg) {
-                return Outcome::Forwarded;
+        if let Ok(raw) = std::fs::read_to_string(token_path()) {
+            if let Some((tok, suffix)) = parse_token_file(&raw) {
+                let name = pipe_name(&suffix);
+                let msg = format!("{tok}\n{probe}");
+                if write_to_existing(&name, &msg) {
+                    return Outcome::Forwarded;
+                }
             }
         }
 
-        // 没有已有实例：生成随机 nonce 写进 token 文件，再建管道服务端（带仅限当前用户的 DACL）。
+        // 没有已有实例：生成随机 nonce 与随机管道后缀写进 token 文件，再建管道服务端（仅限当前用户 DACL）。
         let token = random_token();
+        let suffix_full = random_token();
+        let suffix = &suffix_full[..16];
+        let name = pipe_name(suffix);
         if let Some(dir) = token_path().parent() {
             let _ = std::fs::create_dir_all(dir);
-            let _ = std::fs::write(token_path(), &token);
+            let _ = std::fs::write(token_path(), format!("{token}\n{suffix}"));
         }
         let sd = pipe_security_descriptor();
         let h = unsafe {
@@ -277,5 +307,34 @@ mod imp {
             })
             .ok();
         Outcome::Server(rx)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn token_file_parsing_supports_new_and_legacy_format() {
+            assert_eq!(
+                parse_token_file("abc123\ndef456\n"),
+                Some(("abc123".into(), "def456".into()))
+            );
+            assert_eq!(
+                parse_token_file("legacy\r\n"),
+                Some(("legacy".into(), "".into()))
+            );
+            assert_eq!(parse_token_file("   "), None);
+            assert_eq!(parse_token_file("\n"), None);
+        }
+
+        #[test]
+        fn pipe_name_contains_random_suffix() {
+            let a = pipe_name("deadbeef");
+            let b = pipe_name("cafebabe");
+            assert_ne!(a, b);
+            let s = String::from_utf16(&a[..a.len() - 1]).unwrap();
+            assert!(s.starts_with("\\\\.\\pipe\\cadview-"));
+            assert!(s.ends_with("-deadbeef"));
+        }
     }
 }

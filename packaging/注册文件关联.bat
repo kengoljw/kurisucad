@@ -12,19 +12,7 @@ if not exist "%EXE%" (
 )
 set "BACKUP=%~dp0data\assoc-backup.txt"
 if not exist "%~dp0data" mkdir "%~dp0data"
-if not exist "%BACKUP%" (
-  echo # KURISUcad 文件关联备份（首次注册时生成，取消关联时还原）> "%BACKUP%"
-  for %%E in (dwg dxf) do (
-    set "FOUND="
-    for /f "tokens=1,2,*" %%A in ('reg query "HKCU\Software\Classes\.%%E" /ve 2^>nul ^| findstr /i "REG_SZ"') do (
-      echo %%E=%%C>> "%BACKUP%"
-      set "FOUND=1"
-    )
-    if not defined FOUND (
-      >> "%BACKUP%" echo %%E=__NONE__
-    )
-  )
-)
+if not exist "%BACKUP%" call :backup_registry
 set "ICON=\"%EXE%\",0"
 set "CMD=\"%EXE%\" \"%%1\""
 
@@ -39,3 +27,9 @@ reg add "HKCU\Software\Classes\KURISUcad.dxf\shell\open\command" /ve /t REG_SZ /
 echo 已注册 DWG/DXF 文件关联（仅当前用户）。原有 .dwg/.dxf 关联已备份到 data\assoc-backup.txt。
 echo 现在双击图纸会用 KURISUcad 打开。
 pause
+exit /b 0
+
+:backup_registry
+rem 通过 PowerShell 读取原默认值，避免含空格/引号/& 的命令串被 cmd 二次解析。
+powershell -NoProfile -Command "$lines = @('# KURISUcad association backup'); foreach ($e in @('dwg','dxf')) { $k = 'Registry::HKEY_CURRENT_USER\Software\Classes\.' + $e; $v = '__NONE__'; if (Test-Path -LiteralPath $k) { $d = (Get-Item -LiteralPath $k).GetValue(''); if ($null -ne $d) { $v = [string]$d } }; $lines += ($e + '=' + $v) }; Set-Content -LiteralPath $env:BACKUP -Value $lines -Encoding Default"
+exit /b 0

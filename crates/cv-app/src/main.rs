@@ -4540,7 +4540,8 @@ impl eframe::App for CadviewApp {
                                     ui.label(format!("{} @ {}", info.engine, info.commit));
                                     ui.label(format!("场景协议 schema {}", info.schema));
                                     ui.label(format!("支持版本：{}", info.versions.join(" ")));
-                                    ui.label("AC1032 自 AutoCAD 2018 起沿用，覆盖 2018–2027+");
+                                    ui.label(format!("AC1032 自 AutoCAD 2018 起沿用，覆盖 {AC1032_YEARS}"));
+                                    ui.label("文字最大绘制 400 px（超大字号封顶，避免拖慢界面）");
                                 }
                                 Some(Err(e)) => {
                                     ui.colored_label(
@@ -4831,22 +4832,25 @@ fn pick_main_sheet(scene: &Scene, flat: &flatten::FlatScene) -> Option<[f64; 4]>
     best.map(|i| scene.sheets[i].bbox)
 }
 
+/// AC1032 兼容年份范围的唯一代码文案来源；改这里时同步 README.md 与 packaging/使用说明.txt。
+const AC1032_YEARS: &str = "2018–2027+";
+
 /// DWG 文件头版本 → 对应 AutoCAD 年份说明。
 /// AutoCAD 2018 引入 AC1032 后未再换格式，2019–2027+ 的存盘同为 AC1032。
-fn dwg_version_label(v: &str) -> &'static str {
+fn dwg_version_label(v: &str) -> String {
     match v {
-        "AC1004" => "R9",
-        "AC1006" => "R10",
-        "AC1009" => "R11/R12",
-        "AC1012" => "R13",
-        "AC1014" => "R14",
-        "AC1015" => "2000",
-        "AC1018" => "2004",
-        "AC1021" => "2007",
-        "AC1024" => "2010",
-        "AC1027" => "2013",
-        "AC1032" => "2018 起（2018–2027+ 同格式）",
-        _ => "",
+        "AC1004" => "R9".into(),
+        "AC1006" => "R10".into(),
+        "AC1009" => "R11/R12".into(),
+        "AC1012" => "R13".into(),
+        "AC1014" => "R14".into(),
+        "AC1015" => "2000".into(),
+        "AC1018" => "2004".into(),
+        "AC1021" => "2007".into(),
+        "AC1024" => "2010".into(),
+        "AC1027" => "2013".into(),
+        "AC1032" => format!("2018 起（{AC1032_YEARS} 同格式）"),
+        _ => String::new(),
     }
 }
 
