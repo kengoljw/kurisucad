@@ -734,6 +734,8 @@ dependencies = [
  "lyon_path",
  "lyon_tessellation",
  "rfd",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

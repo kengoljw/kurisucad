@@ -152,10 +152,10 @@ pub(crate) fn view_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
     }
     ui.separator();
     section(ui, "图层显示样式");
-    if mi(ui, "eye", "标准式样：灰显其他图层", st.gray_mode, true) {
+    if mi(ui, "eye", "灰显：未标亮图层按灰色显示", st.gray_mode, true) {
         cmd = Some(Cmd::ToggleGray);
     }
-    if mi(ui, "clear", "恢复全部图层原色", false, true) {
+    if mi(ui, "clear", "还原全部图层显示状态", false, true) {
         cmd = Some(Cmd::ClearLayerOverrides);
     }
     cmd
@@ -333,7 +333,7 @@ pub(crate) fn canvas_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
         if mi(ui, "eye", "仅显示选中对象图层", false, true) {
             cmd = Some(Cmd::IsolateSelectedLayer);
         }
-        if mi(ui, "highlight", "灰显其他并按标亮色显示此层", false, true) {
+        if mi(ui, "highlight", "标亮此层（当前标亮色）", false, true) {
             cmd = Some(Cmd::HighlightSelectedLayer);
         }
         if mi(ui, "close", "取消选择", false, true) {
@@ -726,18 +726,14 @@ impl CadviewApp {
                     .unwrap_or_default();
                 if !layers.is_empty() {
                     if let Some(doc) = self.tabs.get_mut(idx) {
-                        doc.gray_mode = true;
                         let n = doc.scene.as_ref().map_or(0, |s| s.layers.len());
-                        doc.layers_color_override = vec![None; n];
-                        if doc.highlighted_layers.len() < n {
-                            doc.highlighted_layers.resize(n, false);
+                        if doc.layers_color_override.len() < n {
+                            doc.layers_color_override.resize(n, None);
                         }
-                        for slot in &mut doc.highlighted_layers {
-                            *slot = false;
-                        }
+                        let hc = doc.highlight_color;
                         for &li in &layers {
-                            if let Some(v) = doc.highlighted_layers.get_mut(li as usize) {
-                                *v = true;
+                            if let Some(v) = doc.layers_color_override.get_mut(li as usize) {
+                                *v = Some(hc);
                             }
                             if let Some(v) = doc.layers_visible.get_mut(li as usize) {
                                 *v = true;
@@ -753,9 +749,9 @@ impl CadviewApp {
                             })
                             .collect();
                         doc.status = if names.len() == 1 {
-                            format!("已灰显其他图层，标亮图层「{}」", names[0])
+                            format!("已标亮图层「{}」（可用“灰显”模式灰度其它层）", names[0])
                         } else {
-                            format!("已灰显其他图层，标亮 {} 个图层", names.len())
+                            format!("已标亮 {} 个图层（可用“灰显”模式灰度其它层）", names.len())
                         };
                     }
                     self.invalidate_view_cache(idx);
@@ -772,9 +768,9 @@ impl CadviewApp {
                 if let Some(doc) = self.tabs.get_mut(idx) {
                     doc.gray_mode = !doc.gray_mode;
                     doc.status = if doc.gray_mode {
-                        String::from("已启用标准式样：灰显其他图层，可用“灰显并标亮”指定标亮层")
+                        String::from("已启用灰显：未标亮的图层按灰色显示")
                     } else {
-                        String::from("已恢复图层原色显示")
+                        String::from("已关闭灰显，恢复图层原色")
                     };
                 }
                 self.invalidate_view_cache(idx);
@@ -785,11 +781,14 @@ impl CadviewApp {
                     for slot in &mut doc.layers_color_override {
                         *slot = None;
                     }
-                    for slot in &mut doc.highlighted_layers {
-                        *slot = false;
+                    for slot in &mut doc.layers_linetype_override {
+                        *slot = None;
+                    }
+                    for slot in &mut doc.layers_lineweight_override {
+                        *slot = None;
                     }
                     doc.gray_mode = false;
-                    doc.status = String::from("已退出标亮并恢复全部图层原色");
+                    doc.status = String::from("已还原全部图层的显示状态");
                 }
                 self.invalidate_view_cache(idx);
             }

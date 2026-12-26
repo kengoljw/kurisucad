@@ -492,14 +492,34 @@ fn bbox_intersects(a: [f64; 4], b: [f64; 4]) -> bool {
     !(a[2] < b[0] || a[0] > b[2] || a[3] < b[1] || a[1] > b[3])
 }
 
+/// a 是否完全包含在 b 内（窗口选择用）。
+fn bbox_contained(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[0] >= b[0] && a[1] >= b[1] && a[2] <= b[2] && a[3] <= b[3]
+}
+
 /// 框选：世界坐标矩形与实体包围盒相交即选中（含惰性块实例，按需展开）。
 /// 返回按 (kind, index) 去重后的选择列表，调用方负责截断与排序。
+/// 框选模式：AutoCAD 语义。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum MarqueeMode {
+    /// 左→右（窗口选择）：仅选中完全在框内的对象。
+    #[default]
+    Window,
+    /// 右→左（交叉选择）：选中与框相交或在内的对象。
+    Crossing,
+}
+
 pub fn pick_marquee(
     flat: &flatten::FlatScene,
     scene: &Scene,
     rect_world: [f64; 4],
     visible: &dyn Fn(u16) -> bool,
+    mode: MarqueeMode,
 ) -> Vec<Selection> {
+    let accept = |b: [f64; 4]| match mode {
+        MarqueeMode::Window => bbox_contained(b, rect_world),
+        MarqueeMode::Crossing => bbox_intersects(b, rect_world),
+    };
     let mut out: Vec<Selection> = Vec::new();
     let mut push = |sel: Selection| {
         if out
@@ -512,7 +532,7 @@ pub fn pick_marquee(
     };
     flat.poly_bvh.for_each_in(rect_world, |idx| {
         let pl = &flat.polylines[idx];
-        if visible(pl.layer) {
+        if visible(pl.layer) && accept(pl.bbox) {
             push(Selection {
                 layer: pl.layer,
                 kind: 0,
@@ -524,7 +544,7 @@ pub fn pick_marquee(
     });
     flat.text_bvh.for_each_in(rect_world, |idx| {
         let ft = &flat.texts[idx];
-        if visible(ft.layer) {
+        if visible(ft.layer) && accept(ft.bbox) {
             push(Selection {
                 layer: ft.layer,
                 kind: 1,
@@ -536,7 +556,8 @@ pub fn pick_marquee(
     });
     flat.point_bvh.for_each_in(rect_world, |idx| {
         let pt = &flat.points[idx];
-        if visible(pt.layer) {
+        let b = [pt.at[0], pt.at[1], pt.at[0], pt.at[1]];
+        if visible(pt.layer) && accept(b) {
             push(Selection {
                 layer: pt.layer,
                 kind: 2,
@@ -548,7 +569,7 @@ pub fn pick_marquee(
     });
     flat.fill_bvh.for_each_in(rect_world, |idx| {
         let fill = &flat.fills[idx];
-        if visible(fill.layer) {
+        if visible(fill.layer) && accept(fill.bbox) {
             push(Selection {
                 layer: fill.layer,
                 kind: 3,
@@ -572,7 +593,7 @@ pub fn pick_marquee(
                 if !visible(pl.layer) {
                     continue;
                 }
-                if bbox_intersects(xf_bbox(&xf, pl.bbox), rect_world) {
+                if accept(xf_bbox(&xf, pl.bbox)) {
                     push(Selection {
                         layer: pl.layer,
                         kind: 0,
@@ -587,11 +608,7 @@ pub fn pick_marquee(
                     continue;
                 }
                 let wpt = xf.apply(pt.at);
-                if wpt[0] >= rect_world[0]
-                    && wpt[0] <= rect_world[2]
-                    && wpt[1] >= rect_world[1]
-                    && wpt[1] <= rect_world[3]
-                {
+                if accept([wpt[0], wpt[1], wpt[0], wpt[1]]) {
                     push(Selection {
                         layer: pt.layer,
                         kind: 2,
@@ -605,7 +622,7 @@ pub fn pick_marquee(
                 if !visible(fill.layer) {
                     continue;
                 }
-                if bbox_intersects(xf_bbox(&xf, fill.bbox), rect_world) {
+                if accept(xf_bbox(&xf, fill.bbox)) {
                     push(Selection {
                         layer: fill.layer,
                         kind: 3,
@@ -739,16 +756,26 @@ fn world_to_pos(center: Pos2, view: &View, p: [f64; 2]) -> Pos2 {
     Pos2::new(center.x + s[0], center.y + s[1])
 }
 
-/// 选中对象的高亮色：亮橙 + 深色描边，在浅色和深色主题下都醒目。
-pub const SELECTION_COLOR: Color32 = Color32::from_rgb(255, 104, 0);
+/// 选中对象的高亮色：AutoCAD 蓝，与蓝色夹点（grips）搭配。
+pub const SELECTION_COLOR: Color32 = Color32::from_rgb(0, 114, 189);
 
-fn bbox_screen(center: Pos2, view: &View, b: [f64; 4]) -> Rect {
-    let p1 = world_to_pos(center, view, [b[0], b[1]]);
-    let p2 = world_to_pos(center, view, [b[2], b[3]]);
-    Rect::from_two_pos(p1, p2)
+/// 夹点（顶点）小方块填充色：AutoCAD 经典蓝。
+const GRIP_COLOR: Color32 = Color32::from_rgb(0, 0, 255);
+
+/// 画一个蓝色夹点（顶点小方块）。
+fn draw_grip(painter: &Painter, p: Pos2) {
+    let r = Rect::from_center_size(p, Vec2::splat(7.0));
+    painter.rect_filled(r, 0.0, GRIP_COLOR);
+    painter.rect_stroke(
+        r,
+        0.0,
+        Stroke::new(1.0, Color32::WHITE),
+        egui::StrokeKind::Inside,
+    );
 }
 
-fn draw_highlight_line(painter: &Painter, pts: Vec<Pos2>, closed: bool) {
+/// 选中折线/填充边界：AutoCAD 风格虚线高亮 + 可选蓝色夹点，不画外包框。
+fn draw_highlight_line(painter: &Painter, pts: Vec<Pos2>, closed: bool, grips: bool) {
     if pts.len() < 2 {
         return;
     }
@@ -761,23 +788,32 @@ fn draw_highlight_line(painter: &Painter, pts: Vec<Pos2>, closed: bool) {
         }
     }
     let accent = SELECTION_COLOR;
-    let soft = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 78);
-    let casing = Color32::from_black_alpha(185);
-    painter.add(egui::Shape::line(line.clone(), Stroke::new(9.0, soft)));
-    painter.add(egui::Shape::line(line.clone(), Stroke::new(5.2, casing)));
-    painter.add(egui::Shape::line(line.clone(), Stroke::new(2.8, accent)));
-    // 顶点小方块（过多时只画首尾，避免圆弧离散点铺满屏幕）。
-    let mut marks: Vec<Pos2> = Vec::new();
-    if pts.len() <= 96 {
-        marks.extend(pts.iter().copied());
-    } else {
-        marks.push(pts[0]);
-        marks.push(*pts.last().unwrap());
+    // 淡色底衬提升对比，避免浅色线在深色图上不清晰。
+    let soft = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46);
+    painter.add(egui::Shape::line(line.clone(), Stroke::new(6.0, soft)));
+    // 虚线主体（AutoCAD 选中对象以虚线呈现）。
+    painter.extend(egui::Shape::dashed_line(
+        &line,
+        Stroke::new(1.5, accent),
+        6.0,
+        4.0,
+    ));
+    if !grips {
+        return;
     }
-    for p in marks {
-        let r = Rect::from_center_size(p, Vec2::splat(6.0));
-        painter.rect_filled(r.expand(1.5), 0.0, casing);
-        painter.rect_filled(r, 0.0, accent);
+    // 夹点：端点 + 中点（顶点过多时只取首/尾/中点，避免圆弧离散点铺满屏幕）。
+    let mut grips_pts: Vec<Pos2> = Vec::new();
+    if pts.len() <= 96 {
+        grips_pts.extend(pts.iter().copied());
+    } else {
+        grips_pts.push(pts[0]);
+        grips_pts.push(*pts.last().unwrap());
+    }
+    if pts.len() >= 2 {
+        grips_pts.push(pts[pts.len() / 2]);
+    }
+    for g in grips_pts {
+        draw_grip(painter, g);
     }
 }
 
@@ -862,7 +898,7 @@ fn selection_world_polylines(
 }
 
 /// 显示选中对象高亮（画在帧缓存形状之后）。
-/// 样式：柔和光晕 + 清晰描边 + 圆角外框 + 角标，浅色/深色主题都醒目。
+/// AutoCAD 风格：实体以虚线呈现 + 蓝色夹点，不画外包框。
 pub fn draw_selection(
     painter: &Painter,
     center: Pos2,
@@ -870,28 +906,41 @@ pub fn draw_selection(
     flat: &flatten::FlatScene,
     scene: &Scene,
     sel: Selection,
-    label: Option<&str>,
+    _label: Option<&str>,
 ) {
-    let accent = SELECTION_COLOR;
-    let mut sel_bbox: Option<Rect> = None;
-
-    // 统一取世界包围盒（惰性块经变换）。
-    let world_bbox = selection_bbox(flat, scene, sel);
-
     match sel.kind {
         0 => {
             if let Some((pts, closed, _)) = selection_world_polylines(flat, scene, sel) {
                 let screen: Vec<Pos2> =
                     pts.iter().map(|p| world_to_pos(center, view, *p)).collect();
-                draw_highlight_line(painter, screen, closed);
+                draw_highlight_line(painter, screen, closed, true);
             }
         }
         1 => {
             // 文字：全量在 flat.texts，惰性选择不会是文字（块内文字已全局展开）。
             if let Some(ft) = flat.texts.get(sel.index) {
-                let r = bbox_screen(center, view, ft.bbox);
-                draw_selection_frame(painter, r, accent);
-                sel_bbox = Some(r);
+                // 夹点标在插入点，虚线示意文字基线与高度。
+                let at = world_to_pos(center, view, ft.text.at);
+                draw_grip(painter, at);
+                let h = ft.text.height * view.scale;
+                let baseline = Pos2::new(at.x + 0.0, at.y);
+                let base = baseline;
+                let w = (ft.bbox[2] - ft.bbox[0]) * view.scale;
+                let dash = egui::Shape::dashed_line(
+                    &[base, Pos2::new(base.x + w as f32, base.y)],
+                    Stroke::new(1.2, SELECTION_COLOR),
+                    6.0,
+                    4.0,
+                );
+                painter.extend(dash);
+                // 高度虚线（垂直）。
+                let top = Pos2::new(at.x, at.y - h as f32);
+                painter.extend(egui::Shape::dashed_line(
+                    &[top, base],
+                    Stroke::new(1.2, SELECTION_COLOR),
+                    5.0,
+                    4.0,
+                ));
             }
         }
         2 => {
@@ -911,8 +960,7 @@ pub fn draw_selection(
             };
             if let Some(at) = at_world {
                 let p = world_to_pos(center, view, at);
-                draw_point_highlight(painter, p, accent);
-                sel_bbox = Some(Rect::from_center_size(p, Vec2::splat(18.0)));
+                draw_point_highlight(painter, p);
             }
         }
         3 => {
@@ -941,93 +989,31 @@ pub fn draw_selection(
                     None => return,
                 }
             };
-            if let Some(b) = world_bbox {
-                let r = bbox_screen(center, view, b);
-                let clip = painter.clip_rect();
-                if r.width() * r.height() < clip.width() * clip.height() * 0.45 {
-                    let wash =
-                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 30);
-                    painter.rect_filled(r, 2.0, wash);
-                }
-                for lp in &loops_world {
-                    let pts: Vec<Pos2> =
-                        lp.iter().map(|p| world_to_pos(center, view, *p)).collect();
-                    draw_highlight_line(painter, pts, true);
-                }
-                sel_bbox = Some(r);
+            for lp in &loops_world {
+                let pts: Vec<Pos2> = lp.iter().map(|p| world_to_pos(center, view, *p)).collect();
+                // 填充只画虚线边界，不铺夹点。
+                draw_highlight_line(painter, pts, true, false);
             }
         }
         _ => {}
     }
-
-    // 外框 + 标签（所有类型统一）。
-    if let Some(rect) = sel_bbox {
-        draw_selection_frame(painter, rect, accent);
-        if let Some(text) = label {
-            if !text.is_empty() {
-                draw_selection_label(painter, rect, text, accent);
-            }
-        }
-    }
 }
 
-/// 选中外框：圆角细描边 + 四角小方块，替代原来的生硬矩形。
-fn draw_selection_frame(painter: &Painter, rect: Rect, accent: Color32) {
-    let r = rect.expand(3.0);
-    let casing = Color32::from_black_alpha(170);
-    painter.rect_stroke(r, 3.0, Stroke::new(4.5, casing), egui::StrokeKind::Middle);
-    painter.rect_stroke(r, 3.0, Stroke::new(1.4, accent), egui::StrokeKind::Middle);
-    // 四角小方块标记。
-    let s = 3.0;
-    for c in [
-        r.left_top(),
-        Pos2::new(r.right(), r.top()),
-        r.right_bottom(),
-        Pos2::new(r.left(), r.bottom()),
-    ] {
-        painter.rect_filled(Rect::from_center_size(c, Vec2::splat(s * 2.0)), 1.0, accent);
-    }
-}
-
-/// 点对象高亮：圆环 + 十字。
-fn draw_point_highlight(painter: &Painter, p: Pos2, accent: Color32) {
-    let casing = Color32::from_black_alpha(170);
-    painter.circle_stroke(p, 7.0, Stroke::new(4.5, casing));
-    painter.circle_stroke(p, 7.0, Stroke::new(1.4, accent));
+/// 点对象高亮：虚线十字 + 蓝色夹点。
+fn draw_point_highlight(painter: &Painter, p: Pos2) {
+    let accent = SELECTION_COLOR;
     for seg in [
-        [p - Vec2::new(10.0, 0.0), p + Vec2::new(10.0, 0.0)],
-        [p - Vec2::new(0.0, 10.0), p + Vec2::new(0.0, 10.0)],
+        [p - Vec2::new(11.0, 0.0), p + Vec2::new(11.0, 0.0)],
+        [p - Vec2::new(0.0, 11.0), p + Vec2::new(0.0, 11.0)],
     ] {
-        painter.line_segment(seg, Stroke::new(4.0, casing));
-        painter.line_segment(seg, Stroke::new(1.2, accent));
+        painter.extend(egui::Shape::dashed_line(
+            &[seg[0], seg[1]],
+            Stroke::new(1.2, accent),
+            5.0,
+            4.0,
+        ));
     }
-}
-
-/// 选中标签：深色半透明圆角底 + 亮色文字，放在包围盒上方（放不下则放下方）。
-fn draw_selection_label(painter: &Painter, rect: Rect, text: &str, accent: Color32) {
-    let galley =
-        painter.layout_no_wrap(text.to_string(), FontId::proportional(11.5), Color32::WHITE);
-    let size = galley.size() + Vec2::new(12.0, 5.0);
-    let clip = painter.clip_rect();
-    let mut pos = Pos2::new(rect.min.x - 4.0, rect.min.y - size.y - 7.0);
-    if pos.y < clip.top() + 2.0 {
-        pos.y = rect.max.y + 7.0;
-    }
-    if pos.x < clip.left() + 2.0 {
-        pos.x = clip.left() + 2.0;
-    }
-    if pos.x + size.x > clip.right() - 2.0 {
-        pos.x = (clip.right() - size.x - 2.0).max(clip.left() + 2.0);
-    }
-    let chip = Rect::from_min_size(pos, size);
-    painter.rect_filled(chip, 3.0, Color32::from_black_alpha(190));
-    painter.rect_stroke(
-        chip,
-        3.0,
-        Stroke::new(1.0, accent.gamma_multiply(0.7)),
-        egui::StrokeKind::Middle,
-    );
-    painter.galley(chip.min + Vec2::new(6.0, 2.5), galley, Color32::WHITE);
+    draw_grip(painter, p);
 }
 
 /// 绘制已提交的标注（测量结果与文字标注）。
@@ -1281,7 +1267,7 @@ mod tests {
             let xf = cv_flatten::xf_from_bits(&key.xf);
             xf_bbox_local(&xf, pl.bbox)
         };
-        let sel = pick_marquee(&flat, &scene, wb, &|_| true);
+        let sel = pick_marquee(&flat, &scene, wb, &|_| true, MarqueeMode::Crossing);
         assert!(
             sel.iter().any(|s| s.lazy == Some(key) && s.kind == 0),
             "marquee should select lazy polyline"

@@ -300,6 +300,22 @@ CADVIEW_GOCAD='D:\liang.jiwei\Documents\kurisuCAD\gocad.exe' \
 - 验证：`cargo test --workspace` 68 项全过（含惰性拾取回归）；`cargo fmt --check` 通过；
   Linux 交叉 check 通过；`scripts/package.ps1` 重新打包+冒烟通过（11.65 MB / 5.24 MB）。
 
+### 交互深化（2026-12-26，AutoCAD 风格选择/图层状态/字体）
+- **框选改为 AutoCAD 语义**：左→右=窗口选择（蓝框，仅选中完全在框内的对象），
+  右→左=交叉选择（绿框，相交即选中）；`pick_marquee` 增加 `MarqueeMode`（Window/Crossing），
+  用 `bbox_contained`/`bbox_intersects` 判定；惰性块同样按模式过滤。
+- **选中高亮改为 AutoCAD 风格**：去掉外包框与标签，实体以虚线呈现 + 蓝色夹点（顶点/中点）；
+  点用虚线十字+夹点，文字用插入点夹点+虚线基线与高度；SELECTION_COLOR 改 AutoCAD 蓝。
+- **重叠选择菜单悬停预览**：拾取菜单项悬停时画布上对应实体即时高亮切换（`pick_hover`）。
+- **灰显与标亮解耦**：灰显=独立模式（未标亮层按灰色），标亮=按层设显示色（每层可不同色）；
+  线型/线宽覆盖新增（9 线型 + 9 线宽）；标亮图层重画置顶；左侧窗格新增“已调整图层”摘要；
+  新增图层状态预设保存/加载（data/layer-presets.json，按图层名跨文件复用）。
+- **字体库扩充**：预设 sans/mono/cjk 三类字体（Windows/Linux/macOS 路径），
+  Proportional=[sans,内置,cjk]、Monospace=[mono,内置,cjk]；SHX/simplex/txt 等工程字体按等宽渲染，
+  CJK 字形自动回退到 cjk 字体。
+- 验证：`cargo test --workspace` 68 项全过（含惰性拾取/框选回归）；`cargo fmt --check` 通过；
+  Linux 交叉 check 通过；`scripts/package.ps1` 重新打包+冒烟通过（11.73 MB / 5.27 MB）。
+
 ## 回滚
 
 本记录是新增测试留档，不影响程序数据；回滚命令如下（已在临时副本上实跑验证）：

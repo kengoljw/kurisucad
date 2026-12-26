@@ -32,7 +32,7 @@ use commands::Cmd;
 use cv_core::{Scene, Text, View};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
+use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 
@@ -86,7 +86,7 @@ fn main() -> eframe::Result<()> {
         APP_NAME,
         options,
         Box::new(move |cc| {
-            let cjk_ok = setup_cjk_font(&cc.egui_ctx);
+            let cjk_ok = setup_fonts(&cc.egui_ctx);
             Ok(Box::new(CadviewApp::new(
                 rt,
                 cfg,
@@ -101,33 +101,81 @@ fn main() -> eframe::Result<()> {
     res
 }
 
-/// 加载系统中文 TrueType 字体（不内嵌字体，控制体积）。找不到则用 egui 默认字体。
-fn setup_cjk_font(ctx: &egui::Context) -> bool {
-    let candidates = [
+/// 预设字体库：优先加载系统自带的西文/等宽/CJK 字体（不内嵌，控制体积）。
+/// 注册后：Proportional = [sans, 内置…, cjk]，Monospace = [mono, 内置…, cjk]。
+/// egui 按字形逐个回退——拉丁字形用 sans，CJK 字形自动落到 cjk；
+/// SHX 工程字体（simplex/txt 等）按 Monospace 渲染。返回是否找到 CJK 字体。
+fn setup_fonts(ctx: &egui::Context) -> bool {
+    let sans_candidates = [
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+    ];
+    let mono_candidates = [
+        r"C:\Windows\Fonts\consola.ttf",
+        r"C:\Windows\Fonts\cour.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        "/System/Library/Fonts/Menlo.ttc",
+    ];
+    let cjk_candidates = [
         r"C:\Windows\Fonts\msyh.ttc",
         r"C:\Windows\Fonts\msyh.ttf",
         r"C:\Windows\Fonts\simhei.ttf",
         r"C:\Windows\Fonts\simsun.ttc",
         r"C:\Windows\Fonts\Deng.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/arphic/uming.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
     ];
-    for path in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            if bytes.is_empty() {
-                continue;
+
+    let mut fonts = egui::FontDefinitions::default();
+    let mut cjk_ok = false;
+    for (name, candidates) in [
+        ("sans", &sans_candidates[..]),
+        ("mono", &mono_candidates[..]),
+        ("cjk", &cjk_candidates[..]),
+    ] {
+        for path in candidates {
+            if let Ok(bytes) = std::fs::read(path) {
+                if bytes.is_empty() {
+                    continue;
+                }
+                fonts.font_data.insert(
+                    name.to_string(),
+                    std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+                );
+                if name == "cjk" {
+                    cjk_ok = true;
+                }
+                break;
             }
-            let mut fonts = egui::FontDefinitions::default();
-            fonts.font_data.insert(
-                "cjk".to_string(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-            );
-            for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                fonts.families.entry(fam).or_default().push("cjk".into());
-            }
-            ctx.set_fonts(fonts);
-            return true;
         }
     }
-    false
+    // Proportional：优先 sans（西文更清晰），cjk 作为 CJK 字形回落。
+    if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        if fonts.font_data.contains_key("sans") {
+            fam.insert(0, "sans".into());
+        }
+        if fonts.font_data.contains_key("cjk") && !fam.contains(&"cjk".into()) {
+            fam.push("cjk".into());
+        }
+    }
+    // Monospace：优先 mono（SHX 工程字体替代），cjk 作为 CJK 字形回落。
+    if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+        if fonts.font_data.contains_key("mono") {
+            fam.insert(0, "mono".into());
+        }
+        if fonts.font_data.contains_key("cjk") && !fam.contains(&"cjk".into()) {
+            fam.push("cjk".into());
+        }
+    }
+    ctx.set_fonts(fonts);
+    cjk_ok
 }
 
 /// 应用图标（与 kurisuPDF 同一设计语言：渐变圆角方块 + 白色粗体等宽字母）。
@@ -180,29 +228,99 @@ struct FrameCache {
     points_truncated: bool,
 }
 
-/// 莫兰迪色系预置标亮色（灰调低饱和）：(名称, RGB)。
+/// AutoCAD 标准索引色（ACI 1–9 + 常用扩展）预置标亮色：(名称, RGB)。
 pub(crate) const MORANDI_COLORS: &[(&str, [u8; 3])] = &[
-    ("\u{7070}\u{7d2b}", [140, 134, 148]),         // 藕灰
-    ("\u{8c64}\u{7eff}\u{7c89}", [172, 143, 137]), // 莫兰迪红
-    ("\u{96fe}\u{7070}", [126, 134, 132]),         // 青灰
-    ("\u{6a80}\u{5b50}\u{7eff}", [155, 127, 115]), // 豆沙
-    ("\u{9ec4}\u{660f}\u{7d3c}", [196, 168, 128]), // 卡其
-    ("\u{96fe}\u{84dd}\u{7070}", [120, 136, 152]), // 灰蓝
+    ("红", [255, 0, 0]),
+    ("橙", [255, 127, 0]),
+    ("黄", [255, 255, 0]),
+    ("绿", [0, 255, 0]),
+    ("青", [0, 255, 255]),
+    ("蓝", [0, 0, 255]),
+    ("品红", [255, 0, 255]),
+    ("紫", [127, 0, 255]),
+    ("棕", [101, 67, 33]),
+    ("白", [255, 255, 255]),
+    ("黄绿", [127, 255, 0]),
+    ("天蓝", [135, 206, 250]),
 ];
+
+/// 图层线型覆盖候选（线型名, 显示名）。
+const LINETYPE_OPTIONS: &[(&str, &str)] = &[
+    ("CONTINUOUS", "连续"),
+    ("DASHED", "虚线"),
+    ("HIDDEN", "隐藏"),
+    ("CENTER", "中心线"),
+    ("DASHDOT", "点画线"),
+    ("DOT", "点线"),
+    ("DIVIDE", "双点画线"),
+    ("BORDER", "边界"),
+    ("PHANTOM", "幻影"),
+];
+
+/// 图层线宽覆盖候选（显示名, 1/100 mm）。
+const LINEWEIGHT_OPTIONS: &[(&str, f32)] = &[
+    ("0.13 mm", 13.0),
+    ("0.18 mm", 18.0),
+    ("0.25 mm", 25.0),
+    ("0.35 mm", 35.0),
+    ("0.50 mm", 50.0),
+    ("0.70 mm", 70.0),
+    ("1.00 mm", 100.0),
+    ("1.40 mm", 140.0),
+    ("2.00 mm", 200.0),
+];
+
+/// 单个图层在预设中的显示状态（按图层名匹配，跨文件复用）。
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct PresetLayer {
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    linetype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lineweight: Option<f32>,
+}
+
+/// 一套可保存/加载的图层显示状态预设。
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct LayerPreset {
+    name: String,
+    layers: Vec<PresetLayer>,
+}
+
+/// 读取 data/layer-presets.json（数组）；缺失或损坏时返回空。
+fn load_layer_presets(data_dir: &std::path::Path) -> Vec<LayerPreset> {
+    let path = data_dir.join("layer-presets.json");
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<LayerPreset>>(&t).ok())
+        .unwrap_or_default()
+}
+
+/// 写入 data/layer-presets.json。
+fn save_layer_presets(data_dir: &std::path::Path, presets: &[LayerPreset]) -> Result<(), String> {
+    let path = data_dir.join("layer-presets.json");
+    let text = serde_json::to_string_pretty(presets).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
 
 fn hash_layers(
     visible: &[bool],
     overrides: &[Option<[u8; 3]>],
+    linetype_overrides: &[Option<String>],
+    lineweight_overrides: &[Option<f32>],
     gray_mode: bool,
-    highlighted: &[bool],
-    highlight_color: [u8; 3],
 ) -> u64 {
+    use std::hash::Hash;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     visible.hash(&mut h);
     overrides.hash(&mut h);
+    linetype_overrides.hash(&mut h);
+    for v in lineweight_overrides {
+        v.map(|f| f.to_bits()).hash(&mut h);
+    }
     gray_mode.hash(&mut h);
-    highlighted.hash(&mut h);
-    highlight_color.hash(&mut h);
     h.finish()
 }
 
@@ -285,16 +403,20 @@ struct TabState {
     model_flat: Option<flatten::FlatScene>,
     view: View,
     layers_visible: Vec<bool>,
-    /// 图层指定显示色（None=按图层原色；灰显模式下 None 显示为灰色）。
+    /// 图层指定显示色/标亮色（None=按图层原色；有值则始终以该色显示，灰显模式不影响）。
     layers_color_override: Vec<Option<[u8; 3]>>,
-    /// 标准式样：灰显全部未标亮图层。
+    /// 图层线型覆盖（None=按实体/图层默认）。
+    layers_linetype_override: Vec<Option<String>>,
+    /// 图层线宽覆盖（毫米；None=按实体/图层默认）。
+    layers_lineweight_override: Vec<Option<f32>>,
+    /// 灰显模式：未标亮（无显示色覆盖）的图层统一按灰色显示。
     gray_mode: bool,
-    /// 标亮色（灰显时指定给感兴趣图层）。
+    /// 当前标亮色（点击“标亮”按钮时应用给目标图层；每个图层可单独改色）。
     highlight_color: [u8; 3],
     /// 当前选中的画布对象（可多选；空 = 无选择）。
     selected: Vec<markup::Selection>,
-    /// 灰显模式下被标亮的图层（标亮色实时取 highlight_color）。
-    highlighted_layers: Vec<bool>,
+    /// 拾取重叠对象菜单里鼠标悬停的项，用于画布临时预览高亮。
+    pick_hover: Option<markup::Selection>,
     /// 点击重叠对象后的候选选择菜单。
     pick_menu: Option<PickMenu>,
     /// 已提交并保留在画布上的测量/文字标注。
@@ -349,10 +471,12 @@ impl TabState {
             view: View::default(),
             layers_visible: Vec::new(),
             layers_color_override: Vec::new(),
+            layers_linetype_override: Vec::new(),
+            layers_lineweight_override: Vec::new(),
             gray_mode: false,
             highlight_color: [232, 78, 42],
             selected: Vec::new(),
-            highlighted_layers: Vec::new(),
+            pick_hover: None,
             pick_menu: None,
             annotations: Vec::new(),
             measure_text: String::new(),
@@ -448,6 +572,10 @@ struct CadviewApp {
     focus_search: bool,
     /// 系统中文 TrueType 字体未找到（中文可能显示为方块）。
     font_missing: bool,
+    /// 图层显示状态预设（data/layer-presets.json）。
+    layer_presets: Vec<LayerPreset>,
+    preset_name: String,
+    preset_error: Option<String>,
 }
 
 impl CadviewApp {
@@ -460,6 +588,7 @@ impl CadviewApp {
         cjk_font_ok: bool,
     ) -> Self {
         let recent = rt.load_recent();
+        let layer_presets = load_layer_presets(&rt.data_dir);
         let mut app = CadviewApp {
             rt,
             dark: cfg.dark,
@@ -505,6 +634,9 @@ impl CadviewApp {
             view_pdf_pick_start: None,
             focus_search: false,
             font_missing: !cjk_font_ok,
+            layer_presets,
+            preset_name: String::new(),
+            preset_error: None,
         };
         if let Some(path) = initial_file {
             app.open_path(path, &ctx);
@@ -1453,9 +1585,11 @@ impl CadviewApp {
                     tab.model_flat = model_flat;
                     let layer_n = scene.layers.len();
                     tab.layers_color_override = vec![None; layer_n];
+                    tab.layers_linetype_override = vec![None; layer_n];
+                    tab.layers_lineweight_override = vec![None; layer_n];
                     tab.gray_mode = false;
-                    tab.highlighted_layers = vec![false; layer_n];
                     tab.selected = Vec::new();
+                    tab.pick_hover = None;
                     tab.pick_menu = None;
                     tab.annotations.clear();
                     tab.measure_text.clear();
@@ -2635,8 +2769,14 @@ impl eframe::App for CadviewApp {
         let mut highlight_color: Option<[u8; 3]> = None;
         let mut clear_overrides = false;
         let mut override_set: Option<(usize, Option<[u8; 3]>)> = None;
+        let mut override_linetype: Option<(usize, Option<String>)> = None;
+        let mut override_lineweight: Option<(usize, Option<f32>)> = None;
         let mut isolate_layer: Option<usize> = None;
         let mut highlight_layer: Option<usize> = None;
+        let mut clear_layer: Option<usize> = None;
+        let mut save_preset = false;
+        let mut delete_preset: Option<usize> = None;
+        let mut apply_preset: Option<LayerPreset> = None;
         let mut expand_layers = false;
         let mut collapse_layers = false;
         let layers_open = self.show_layers
@@ -2693,7 +2833,7 @@ impl eframe::App for CadviewApp {
                                 if ui
                                     .selectable_label(doc.gray_mode, "灰显")
                                     .on_hover_text(
-                                        "标准式样：灰显全部图层，仅标亮图层与指定颜色的图层按彩色显示",
+                                        "灰显模式：把没有标亮（无显示色覆盖）的图层统一按灰色显示；与“标亮”独立开关",
                                     )
                                     .clicked()
                                 {
@@ -2702,23 +2842,23 @@ impl eframe::App for CadviewApp {
                                 let mut hc = doc.highlight_color;
                                 if ui
                                     .color_edit_button_srgb(&mut hc)
-                                    .on_hover_text("标亮颜色：灰显模式下“标亮”图层使用的颜色（点右下方预置色可快速选用）")
+                                    .on_hover_text("当前标亮色：点图层右侧“标”按钮即把该层设为此色（每层可单独改色）")
                                     .changed()
                                 {
                                     highlight_color = Some(hc);
                                 }
                                 if ui
-                                    .small_button("\u{6e05}\u{9664}\u{6807}\u{4eae}")
-                                    .on_hover_text("退出标亮：清除所有标亮图层，恢复原色显示")
+                                    .small_button("全部还原")
+                                    .on_hover_text("清除所有图层的颜色/线型/线宽覆盖，并关闭灰显")
                                     .clicked()
                                 {
                                     clear_overrides = true;
                                 }
                             });
-                            // 莫兰迪色系预置标亮色：低饱和、耐看的灰调。
+                            // AutoCAD 标准索引色预置标亮色。
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(
-                                    egui::RichText::new("预置色").size(10.5).weak(),
+                                    egui::RichText::new("标亮色").size(10.5).weak(),
                                 );
                                 for &(name, rgb) in crate::MORANDI_COLORS {
                                     let (rect, resp) = ui.allocate_exact_size(
@@ -2769,6 +2909,19 @@ impl eframe::App for CadviewApp {
                                             .get(i)
                                             .copied()
                                             .flatten();
+                                        let lt_override = doc
+                                            .layers_linetype_override
+                                            .get(i)
+                                            .cloned()
+                                            .flatten();
+                                        let lw_override = doc
+                                            .layers_lineweight_override
+                                            .get(i)
+                                            .copied()
+                                            .flatten();
+                                        let adjusted = override_color.is_some()
+                                            || lt_override.is_some()
+                                            || lw_override.is_some();
                                         ui.horizontal(|ui| {
                                             let mut v = vis;
                                             if ui.checkbox(&mut v, "").changed() {
@@ -2778,10 +2931,19 @@ impl eframe::App for CadviewApp {
                                             let resp = ui
                                                 .color_edit_button_srgb(&mut col)
                                                 .on_hover_text(
-                                                    "点击设置该层显示颜色（灰显时作为标亮色）",
+                                                    "点击设置该层显示色（标亮色）；右键可清除",
                                                 );
                                             if resp.changed() {
                                                 override_set = Some((i, Some(col)));
+                                            }
+                                            if ui
+                                                .small_button("标")
+                                                .on_hover_text(
+                                                    "标亮此层：把该层设成当前标亮色（与“灰显”独立）",
+                                                )
+                                                .clicked()
+                                            {
+                                                highlight_layer = Some(i);
                                             }
                                             let label = if layer.name.is_empty() {
                                                 format!("图层 {i}")
@@ -2793,23 +2955,28 @@ impl eframe::App for CadviewApp {
                                             } else {
                                                 ui.visuals().weak_text_color()
                                             };
+                                            // 有调整的图层加一个小圆点标记。
+                                            let marker = if adjusted { "●" } else { "" };
                                             let full_name = label.clone();
                                             let resp = ui
                                                 .add(
                                                     egui::Label::new(
-                                                        egui::RichText::new(label).color(text_color),
+                                                        egui::RichText::new(format!(
+                                                            "{marker} {label}"
+                                                        ))
+                                                        .color(text_color),
                                                     )
                                                     .sense(egui::Sense::click())
                                                     .truncate(),
                                                 )
                                                 .on_hover_text(format!(
-                                                    "{full_name}\n双击图层名：独显该层（再次双击恢复全部）；右键更多图层操作"
+                                                    "{full_name}\n双击：独显该层（再次双击恢复全部）\n右键：标亮/线型/线宽等操作"
                                                 ));
                                             if resp.double_clicked() {
                                                 isolate = Some(i);
                                             }
                                             resp.context_menu(|ui| {
-                                                ui.set_min_width(170.0);
+                                                ui.set_min_width(180.0);
                                                 if icons::menu_item(
                                                     ui, "close", "隐藏此层", false, true,
                                                 )
@@ -2837,7 +3004,7 @@ impl eframe::App for CadviewApp {
                                                 if icons::menu_item(
                                                     ui,
                                                     "highlight",
-                                                    "灰显其他并标亮此层",
+                                                    "标亮此层（当前色）",
                                                     false,
                                                     true,
                                                 )
@@ -2847,16 +3014,64 @@ impl eframe::App for CadviewApp {
                                                     ui.close();
                                                 }
                                                 ui.separator();
+                                                ui.menu_button("线型", |ui| {
+                                                    for (lt, label) in LINETYPE_OPTIONS {
+                                                        let cur = lt_override.as_deref()
+                                                            == Some(lt);
+                                                        if ui
+                                                            .selectable_label(cur, *label)
+                                                            .clicked()
+                                                        {
+                                                            override_linetype =
+                                                                Some((i, Some(lt.to_string())));
+                                                            ui.close();
+                                                        }
+                                                    }
+                                                    if ui
+                                                        .selectable_label(
+                                                            lt_override.is_none(),
+                                                            "默认",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        override_linetype = Some((i, None));
+                                                        ui.close();
+                                                    }
+                                                });
+                                                ui.menu_button("线宽", |ui| {
+                                                    for (label, lw) in LINEWEIGHT_OPTIONS {
+                                                        let cur = lw_override == Some(*lw);
+                                                        if ui
+                                                            .selectable_label(cur, *label)
+                                                            .clicked()
+                                                        {
+                                                            override_lineweight =
+                                                                Some((i, Some(*lw)));
+                                                            ui.close();
+                                                        }
+                                                    }
+                                                    if ui
+                                                        .selectable_label(
+                                                            lw_override.is_none(),
+                                                            "默认",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        override_lineweight = Some((i, None));
+                                                        ui.close();
+                                                    }
+                                                });
+                                                ui.separator();
                                                 if icons::menu_item(
                                                     ui,
                                                     "clear",
-                                                    "恢复此层原色",
+                                                    "恢复此层全部调整",
                                                     false,
-                                                    override_color.is_some(),
+                                                    adjusted,
                                                 )
                                                 .clicked()
                                                 {
-                                                    override_set = Some((i, None));
+                                                    clear_layer = Some(i);
                                                     ui.close();
                                                 }
                                             });
@@ -2865,6 +3080,144 @@ impl eframe::App for CadviewApp {
                                 }
                             }
                         });
+                        // 已调整图层摘要：列出存在颜色/线型/线宽覆盖的图层。
+                        ui.separator();
+                        let adjusted_summary: Vec<(String, String)> =
+                            if let Some(doc) = self.tabs.get(active_idx) {
+                                if let Some(scene) = &doc.scene {
+                                    scene
+                                        .layers
+                                        .iter()
+                                        .enumerate()
+                                        .filter_map(|(i, layer)| {
+                                            let color = doc
+                                                .layers_color_override
+                                                .get(i)
+                                                .copied()
+                                                .flatten();
+                                            let lt = doc
+                                                .layers_linetype_override
+                                                .get(i)
+                                                .cloned()
+                                                .flatten();
+                                            let lw = doc
+                                                .layers_lineweight_override
+                                                .get(i)
+                                                .copied()
+                                                .flatten();
+                                            if color.is_none() && lt.is_none() && lw.is_none() {
+                                                return None;
+                                            }
+                                            let mut tags = Vec::new();
+                                            if let Some(c) = color {
+                                                tags.push(format!(
+                                                    "色 #{:02X}{:02X}{:02X}",
+                                                    c[0], c[1], c[2]
+                                                ));
+                                            }
+                                            if let Some(lt) = &lt {
+                                                tags.push(format!("线型 {lt}"));
+                                            }
+                                            if let Some(lw) = lw {
+                                                tags.push(format!("线宽 {:.2}mm", lw / 100.0));
+                                            }
+                                            let name = if layer.name.is_empty() {
+                                                format!("图层 {i}")
+                                            } else {
+                                                layer.name.clone()
+                                            };
+                                            Some((name, tags.join(" · ")))
+                                        })
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                }
+                            } else {
+                                Vec::new()
+                            };
+                        if adjusted_summary.is_empty() {
+                            ui.label(
+                                egui::RichText::new("无图层被调整").size(10.5).weak(),
+                            );
+                        } else {
+                            ui.label(
+                                egui::RichText::new("已调整图层").size(10.5).weak(),
+                            );
+                            egui::ScrollArea::vertical()
+                                .max_height(120.0)
+                                .show(ui, |ui| {
+                                    for (name, tags) in &adjusted_summary {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(name.as_str())
+                                                    .size(11.5),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(tags.as_str())
+                                                    .size(10.0)
+                                                    .weak(),
+                                            );
+                                        });
+                                    }
+                                });
+                        }
+                        ui.separator();
+                        // 图层显示状态预设：保存/加载。
+                        ui.label(
+                            egui::RichText::new("图层状态预设").size(10.5).weak(),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.preset_name)
+                                    .hint_text("预设名称")
+                                    .desired_width(90.0),
+                            );
+                            if ui.small_button("保存").clicked() {
+                                save_preset = true;
+                            }
+                        });
+                        if let Some(err) = &self.preset_error {
+                            ui.label(egui::RichText::new(err).size(10.0).color(
+                                ui.visuals().warn_fg_color,
+                            ));
+                        }
+                        if self.layer_presets.is_empty() {
+                            ui.label(
+                                egui::RichText::new("还没有保存的预设").size(10.5).weak(),
+                            );
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("layer_preset_list")
+                                .max_height(140.0)
+                                .show(ui, |ui| {
+                                    let mut to_apply: Option<usize> = None;
+                                    let mut to_delete: Option<usize> = None;
+                                    for (idx, p) in self.layer_presets.iter().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .button(format!("▶ {}", p.name))
+                                                .on_hover_text("应用该预设")
+                                                .clicked()
+                                            {
+                                                to_apply = Some(idx);
+                                            }
+                                            if ui
+                                                .small_button("✕")
+                                                .on_hover_text("删除该预设")
+                                                .clicked()
+                                            {
+                                                to_delete = Some(idx);
+                                            }
+                                        });
+                                    }
+                                    if let Some(idx) = to_apply {
+                                        apply_preset = self.layer_presets.get(idx).cloned();
+                                    }
+                                    if let Some(idx) = to_delete {
+                                        delete_preset = Some(idx);
+                                    }
+                                });
+                        }
                     }
                 });
             if !collapsed {
@@ -2941,8 +3294,29 @@ impl eframe::App for CadviewApp {
         if let Some(c) = highlight_color {
             if let Some(doc) = self.tabs.get_mut(active_idx) {
                 doc.highlight_color = c;
-                if doc.highlighted_layers.iter().any(|&h| h) {
-                    doc.status = format!("标亮颜色已改为 #{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+                doc.status = format!("标亮颜色已改为 #{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+            }
+        }
+        if let Some((i, lt)) = override_linetype {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                let n = doc.scene.as_ref().map_or(0, |s| s.layers.len());
+                if doc.layers_linetype_override.len() < n {
+                    doc.layers_linetype_override.resize(n, None);
+                }
+                if let Some(slot) = doc.layers_linetype_override.get_mut(i) {
+                    *slot = lt;
+                }
+            }
+            style_changed = true;
+        }
+        if let Some((i, lw)) = override_lineweight {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                let n = doc.scene.as_ref().map_or(0, |s| s.layers.len());
+                if doc.layers_lineweight_override.len() < n {
+                    doc.layers_lineweight_override.resize(n, None);
+                }
+                if let Some(slot) = doc.layers_lineweight_override.get_mut(i) {
+                    *slot = lw;
                 }
             }
             style_changed = true;
@@ -2952,11 +3326,14 @@ impl eframe::App for CadviewApp {
                 for slot in &mut doc.layers_color_override {
                     *slot = None;
                 }
-                for slot in &mut doc.highlighted_layers {
-                    *slot = false;
+                for slot in &mut doc.layers_linetype_override {
+                    *slot = None;
+                }
+                for slot in &mut doc.layers_lineweight_override {
+                    *slot = None;
                 }
                 doc.gray_mode = false;
-                doc.status = String::from("已退出标亮并恢复全部图层原色");
+                doc.status = String::from("已还原全部图层的显示状态");
             }
             style_changed = true;
         }
@@ -2980,17 +3357,13 @@ impl eframe::App for CadviewApp {
         }
         if let Some(layer_i) = highlight_layer {
             if let Some(doc) = self.tabs.get_mut(active_idx) {
-                doc.gray_mode = true;
                 let n = doc.scene.as_ref().map_or(0, |s| s.layers.len());
-                doc.layers_color_override = vec![None; n];
-                if doc.highlighted_layers.len() < n {
-                    doc.highlighted_layers.resize(n, false);
+                if doc.layers_color_override.len() < n {
+                    doc.layers_color_override.resize(n, None);
                 }
-                for slot in &mut doc.highlighted_layers {
-                    *slot = false;
-                }
-                if let Some(slot) = doc.highlighted_layers.get_mut(layer_i) {
-                    *slot = true;
+                let hc = doc.highlight_color;
+                if let Some(slot) = doc.layers_color_override.get_mut(layer_i) {
+                    *slot = Some(hc);
                 }
                 if let Some(slot) = doc.layers_visible.get_mut(layer_i) {
                     *slot = true;
@@ -3001,7 +3374,124 @@ impl eframe::App for CadviewApp {
                     .and_then(|s| s.layers.get(layer_i))
                     .map(|l| l.name.clone())
                     .unwrap_or_default();
-                doc.status = format!("已灰显其他图层，标亮图层「{name}」");
+                doc.status = format!("已标亮图层「{name}」（如需灰度其它层请点“灰显”）");
+            }
+            style_changed = true;
+        }
+        if let Some(layer_i) = clear_layer {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                if let Some(slot) = doc.layers_color_override.get_mut(layer_i) {
+                    *slot = None;
+                }
+                if let Some(slot) = doc.layers_linetype_override.get_mut(layer_i) {
+                    *slot = None;
+                }
+                if let Some(slot) = doc.layers_lineweight_override.get_mut(layer_i) {
+                    *slot = None;
+                }
+                let name = doc
+                    .scene
+                    .as_ref()
+                    .and_then(|s| s.layers.get(layer_i))
+                    .map(|l| l.name.clone())
+                    .unwrap_or_default();
+                doc.status = format!("已还原图层「{name}」的显示状态");
+            }
+            style_changed = true;
+        }
+        if save_preset {
+            let name = self.preset_name.trim().to_string();
+            if name.is_empty() {
+                self.preset_error = Some(String::from("请输入预设名称"));
+            } else {
+                let preset = if let Some(doc) = self.tabs.get(active_idx) {
+                    let scene = doc.scene.as_ref();
+                    let mut layers = Vec::new();
+                    for (i, layer) in scene
+                        .map(|s| &s.layers[..])
+                        .unwrap_or(&[])
+                        .iter()
+                        .enumerate()
+                    {
+                        let color = doc.layers_color_override.get(i).copied().flatten();
+                        let linetype = doc.layers_linetype_override.get(i).cloned().flatten();
+                        let lineweight = doc.layers_lineweight_override.get(i).copied().flatten();
+                        if color.is_some() || linetype.is_some() || lineweight.is_some() {
+                            layers.push(PresetLayer {
+                                name: layer.name.clone(),
+                                color,
+                                linetype,
+                                lineweight,
+                            });
+                        }
+                    }
+                    LayerPreset {
+                        name: name.clone(),
+                        layers,
+                    }
+                } else {
+                    LayerPreset {
+                        name: name.clone(),
+                        layers: Vec::new(),
+                    }
+                };
+                self.layer_presets.retain(|p| p.name != name);
+                self.layer_presets.push(preset);
+                match save_layer_presets(&self.rt.data_dir, &self.layer_presets) {
+                    Ok(()) => {
+                        self.preset_error = None;
+                        if let Some(doc) = self.tabs.get_mut(active_idx) {
+                            doc.status = format!("已保存图层预设「{name}」");
+                        }
+                    }
+                    Err(e) => self.preset_error = Some(format!("保存失败：{e}")),
+                }
+            }
+        }
+        if let Some(idx) = delete_preset {
+            if idx < self.layer_presets.len() {
+                let name = self.layer_presets[idx].name.clone();
+                self.layer_presets.remove(idx);
+                if let Err(e) = save_layer_presets(&self.rt.data_dir, &self.layer_presets) {
+                    self.preset_error = Some(format!("删除失败：{e}"));
+                } else if let Some(doc) = self.tabs.get_mut(active_idx) {
+                    doc.status = format!("已删除预设「{name}」");
+                }
+            }
+        }
+        if let Some(preset) = apply_preset {
+            if let Some(doc) = self.tabs.get_mut(active_idx) {
+                let n = doc.scene.as_ref().map_or(0, |s| s.layers.len());
+                if doc.layers_color_override.len() < n {
+                    doc.layers_color_override.resize(n, None);
+                }
+                if doc.layers_linetype_override.len() < n {
+                    doc.layers_linetype_override.resize(n, None);
+                }
+                if doc.layers_lineweight_override.len() < n {
+                    doc.layers_lineweight_override.resize(n, None);
+                }
+                let mut applied = 0usize;
+                for (i, layer) in doc
+                    .scene
+                    .as_ref()
+                    .map(|s| &s.layers[..])
+                    .unwrap_or(&[])
+                    .iter()
+                    .enumerate()
+                {
+                    let Some(pl) = preset.layers.iter().find(|p| p.name == layer.name) else {
+                        continue;
+                    };
+                    doc.layers_color_override[i] = pl.color;
+                    doc.layers_linetype_override[i] = pl.linetype.clone();
+                    doc.layers_lineweight_override[i] = pl.lineweight;
+                    applied += 1;
+                }
+                doc.status = format!(
+                    "已应用图层预设「{}」（匹配 {} 个图层）",
+                    preset.name, applied
+                );
             }
             style_changed = true;
         }
@@ -3356,12 +3846,23 @@ impl eframe::App for CadviewApp {
                         let min = Pos2::new(start.x.min(cur.x), start.y.min(cur.y));
                         let max = Pos2::new(start.x.max(cur.x), start.y.max(cur.y));
                         let br = Rect::from_min_max(min, max);
-                        let accent = ui.visuals().selection.bg_fill;
-                        painter.rect_filled(br, 0.0, accent.gamma_multiply(0.12));
+                        // AutoCAD 框选配色：左→右窗口选=蓝，右→左交叉选=绿；缩放框沿用主题色。
+                        let is_select = doc.box_mode == BoxMode::Select;
+                        let window_mode = cur.x >= start.x;
+                        let accent = if is_select {
+                            if window_mode {
+                                Color32::from_rgb(0, 113, 189)
+                            } else {
+                                Color32::from_rgb(0, 150, 0)
+                            }
+                        } else {
+                            ui.visuals().selection.bg_fill
+                        };
+                        painter.rect_filled(br, 0.0, accent.gamma_multiply(0.18));
                         painter.rect_stroke(
                             br,
                             0.0,
-                            Stroke::new(1.0, accent),
+                            Stroke::new(1.2, accent),
                             egui::StrokeKind::Middle,
                         );
                     }
@@ -3394,7 +3895,13 @@ impl eframe::App for CadviewApp {
                                     .clamp(1e-3, 1e5);
                                     doc.last_interaction = std::time::Instant::now();
                                 } else {
-                                    // 左键拖拽：框选实体（世界包围盒相交即选中，含惰性块）。
+                                    // 左键拖拽：框选实体。左→右=窗口选（完全包含），右→左=交叉选（相交即选）。
+                                    let window_mode = cur.x >= start.x;
+                                    let mode = if window_mode {
+                                        markup::MarqueeMode::Window
+                                    } else {
+                                        markup::MarqueeMode::Crossing
+                                    };
                                     let rw = [
                                         w1[0].min(w2[0]),
                                         w1[1].min(w2[1]),
@@ -3410,8 +3917,9 @@ impl eframe::App for CadviewApp {
                                                     .copied()
                                                     .unwrap_or(true)
                                             };
-                                            let mut sel =
-                                                markup::pick_marquee(flat, scene, rw, &visible);
+                                            let mut sel = markup::pick_marquee(
+                                                flat, scene, rw, &visible, mode,
+                                            );
                                             // 数量兜底：超大框选截断，避免一次选中几万对象拖垮界面。
                                             if sel.len() > 500 {
                                                 sel.truncate(500);
@@ -3429,7 +3937,9 @@ impl eframe::App for CadviewApp {
                                         } else if n == 1 {
                                             String::from("已选中 1 个对象")
                                         } else {
-                                            format!("已选中 {n} 个对象")
+                                            let kind =
+                                                if window_mode { "窗口" } else { "交叉" };
+                                            format!("已{kind}选中 {n} 个对象")
                                         };
                                     }
                                 }
@@ -3578,19 +4088,14 @@ impl eframe::App for CadviewApp {
                 let max_fills = 120usize;
                 let max_points = 800usize;
 
-                // 图层样式取色：显式覆盖色 > 灰显模式下的标亮层（当前标亮色）> 灰显模式灰色 > 实体色/图层原色。
+                // 图层样式取色：显式覆盖色 > 灰显模式灰色 > 实体色/图层原色。
                 let layer_overrides = &doc.layers_color_override;
+                let lt_overrides = &doc.layers_linetype_override;
+                let lw_overrides = &doc.layers_lineweight_override;
                 let gray_mode = doc.gray_mode;
-                let highlighted_layers = &doc.highlighted_layers;
-                let highlight_rgb = doc.highlight_color;
                 let rgb_of = |l: u16, c: Option<[u8; 3]>| -> [u8; 3] {
                     if let Some(oc) = layer_overrides.get(l as usize).copied().flatten() {
                         oc
-                    } else if gray_mode
-                        && highlighted_layers.get(l as usize).copied().unwrap_or(false)
-                    {
-                        // 实时取当前标亮色：换色后已标亮的图层立刻跟着变。
-                        highlight_rgb
                     } else if gray_mode {
                         [136, 140, 146]
                     } else {
@@ -3619,9 +4124,9 @@ impl eframe::App for CadviewApp {
                     layers_hash: hash_layers(
                         &doc.layers_visible,
                         &doc.layers_color_override,
+                        &doc.layers_linetype_override,
+                        &doc.layers_lineweight_override,
                         doc.gray_mode,
-                        &doc.highlighted_layers,
-                        doc.highlight_color,
                     ),
                 };
                 let cache_hit = doc
@@ -3847,6 +4352,8 @@ impl eframe::App for CadviewApp {
                                 let rgb = rgb_of(l, c);
                                 adapt_color(rgb, dark)
                             },
+                            lt_overrides,
+                            lw_overrides,
                         );
                     }
 
@@ -3897,6 +4404,8 @@ impl eframe::App for CadviewApp {
                                             let rgb = rgb_of(l, c);
                                             adapt_color(rgb, dark)
                                         },
+                                        lt_overrides,
+                                        lw_overrides,
                                     ) {
                                         item_drawn += 1;
                                     }
@@ -4054,6 +4563,23 @@ impl eframe::App for CadviewApp {
                             shapes.push(shape);
                         }
                     }
+                    // 标亮图层置顶：把有显示色覆盖的图层几何重画一遍，使它们显示在最前。
+                    emit_highlight_overlay(
+                        &mut shapes,
+                        &clip_painter,
+                        center,
+                        &view,
+                        rect,
+                        scene,
+                        flat,
+                        vis_bbox,
+                        dark,
+                        &rgb_of,
+                        lt_overrides,
+                        lw_overrides,
+                        &|l| layer_overrides.get(l as usize).copied().flatten().is_some(),
+                        min_text_px,
+                    );
                     doc.frame_cache = Some(FrameCache {
                         key: cache_key,
                         shapes: std::sync::Arc::new(cheapen_cached_shapes(&ctx, shapes)),
@@ -4085,23 +4611,8 @@ impl eframe::App for CadviewApp {
                     }
                 }
                 if !doc.selected.is_empty() {
-                    // 多选：逐个绘制高亮；标签只给第一个对象（其余对象同样高亮）。
-                    for (si, sel) in doc.selected.iter().enumerate() {
-                        let sel_label = if doc.selected.len() == 1 {
-                            match scene
-                                .layers
-                                .get(sel.layer as usize)
-                                .map(|l| l.name.as_str())
-                                .filter(|n| !n.is_empty())
-                            {
-                                Some(lname) => format!("已选{} · {}", sel.kind_label(), lname),
-                                None => format!("已选{} · 图层 {}", sel.kind_label(), sel.layer),
-                            }
-                        } else if si == 0 {
-                            format!("已选 {} 个对象", doc.selected.len())
-                        } else {
-                            String::new()
-                        };
+                    // 多选：逐个绘制高亮（虚线 + 夹点，AutoCAD 风格）。
+                    for sel in doc.selected.iter() {
                         markup::draw_selection(
                             &clip_painter,
                             center,
@@ -4109,7 +4620,21 @@ impl eframe::App for CadviewApp {
                             flat,
                             scene,
                             *sel,
-                            Some(&sel_label),
+                            None,
+                        );
+                    }
+                }
+                // 重叠选择菜单悬停预览：临时高亮鼠标指向的候选项（未选中的才画）。
+                if let Some(hover_sel) = doc.pick_hover {
+                    if !doc.selected.contains(&hover_sel) {
+                        markup::draw_selection(
+                            &clip_painter,
+                            center,
+                            &view,
+                            flat,
+                            scene,
+                            hover_sel,
+                            None,
                         );
                     }
                 }
@@ -4464,6 +4989,7 @@ impl eframe::App for CadviewApp {
                 let tab_id = doc.id;
                 let current_selected = doc.selected.first().copied();
                 let mut chosen: Option<PickMenuItem> = None;
+                let mut hovered: Option<PickMenuItem> = None;
                 let menu_pos = pm.pos + egui::vec2(6.0, 6.0);
                 let area = egui::Area::new(egui::Id::unique(("pick_overlap_menu", tab_id)))
                     .order(egui::Order::Foreground)
@@ -4489,6 +5015,9 @@ impl eframe::App for CadviewApp {
                                             chosen = Some(item.clone());
                                             ui.close();
                                         }
+                                        if resp.hovered() {
+                                            hovered = Some(item.clone());
+                                        }
                                     }
                                 });
                             ui.separator();
@@ -4510,11 +5039,14 @@ impl eframe::App for CadviewApp {
                     if let Some(item) = chosen {
                         doc.selected = vec![item.sel];
                         doc.pick_menu = None;
+                        doc.pick_hover = None;
                         doc.status = format!("已选中：{}", item.label);
                     } else if pointer_clicked_outside || esc {
                         doc.pick_menu = None;
+                        doc.pick_hover = None;
                     } else if let Some(pm_mut) = doc.pick_menu.as_mut() {
                         pm_mut.just_opened = false;
+                        doc.pick_hover = hovered.map(|h| h.sel);
                     }
                 }
             }
@@ -5087,6 +5619,8 @@ fn emit_xformed_polyline(
     xf: &cv_render::Xform,
     visible: &dyn Fn(u16) -> bool,
     color_of: &dyn Fn(u16, Option<[u8; 3]>) -> Color32,
+    lt_overrides: &[Option<String>],
+    lw_overrides: &[Option<f32>],
 ) -> bool {
     if !visible(pl.layer) {
         return false;
@@ -5123,10 +5657,16 @@ fn emit_xformed_polyline(
     let lt_name = pl
         .linetype
         .as_deref()
+        .or_else(|| {
+            lt_overrides
+                .get(pl.layer as usize)
+                .and_then(|o| o.as_deref())
+        })
         .unwrap_or_else(|| layer.map(|l| l.linetype.as_str()).unwrap_or("CONTINUOUS"));
     let lw = pl
         .lineweight
         .filter(|v| *v > 0.0)
+        .or_else(|| lw_overrides.get(pl.layer as usize).copied().flatten())
         .or_else(|| layer.map(|l| l.lineweight).filter(|v| *v > 0.0))
         .unwrap_or(-3.0);
     let w = cv_render::lineweight_px(lw);
@@ -5146,6 +5686,8 @@ fn emit_flat_polyline(
     pl: &flatten::FlatPolyline,
     visible: &dyn Fn(u16) -> bool,
     color_of: &dyn Fn(u16, Option<[u8; 3]>) -> Color32,
+    lt_overrides: &[Option<String>],
+    lw_overrides: &[Option<f32>],
 ) -> bool {
     if !visible(pl.layer) {
         return false;
@@ -5181,16 +5723,191 @@ fn emit_flat_polyline(
     let lt_name = pl
         .linetype
         .as_deref()
+        .or_else(|| {
+            lt_overrides
+                .get(pl.layer as usize)
+                .and_then(|o| o.as_deref())
+        })
         .unwrap_or_else(|| layer.map(|l| l.linetype.as_str()).unwrap_or("CONTINUOUS"));
     let lw = pl
         .lineweight
         .filter(|v| *v > 0.0)
+        .or_else(|| lw_overrides.get(pl.layer as usize).copied().flatten())
         .or_else(|| layer.map(|l| l.lineweight).filter(|v| *v > 0.0))
         .unwrap_or(-3.0);
     let w = cv_render::lineweight_px(lw);
     let dash = cv_render::linetype_pattern(lt_name).map(|p| cv_render::dash_px(&p, view.scale));
     draw_polyline(shapes, screen, color, w, dash.as_deref());
     true
+}
+
+/// 把“标亮图层”（有显示色覆盖）的几何在普通图层之后重画一遍，使其显示在最前。
+#[allow(clippy::too_many_arguments)]
+fn emit_highlight_overlay(
+    shapes: &mut Vec<egui::Shape>,
+    painter: &egui::Painter,
+    center: Pos2,
+    view: &View,
+    rect: Rect,
+    scene: &Scene,
+    flat: &flatten::FlatScene,
+    vis_bbox: [f64; 4],
+    dark: bool,
+    rgb_of: &dyn Fn(u16, Option<[u8; 3]>) -> [u8; 3],
+    lt_overrides: &[Option<String>],
+    lw_overrides: &[Option<f32>],
+    highlighted: &dyn Fn(u16) -> bool,
+    min_text_px: f64,
+) {
+    let color_of = &|l: u16, c: Option<[u8; 3]>| adapt_color(rgb_of(l, c), dark);
+    let cull = rect.expand(8.0);
+
+    // 实心填充
+    flat.fill_bvh.for_each_in(vis_bbox, |idx| {
+        let fill = &flat.fills[idx];
+        if highlighted(fill.layer) {
+            draw_fill_one(shapes, center, view, fill, dark, rgb_of);
+        }
+    });
+
+    // 折线
+    let mut scratch: Vec<Pos2> = Vec::with_capacity(64);
+    flat.poly_bvh.for_each_in(vis_bbox, |idx| {
+        let pl = &flat.polylines[idx];
+        if highlighted(pl.layer) {
+            let _ = emit_flat_polyline(
+                shapes,
+                &mut scratch,
+                center,
+                view,
+                cull,
+                scene,
+                pl,
+                &|_| true,
+                color_of,
+                lt_overrides,
+                lw_overrides,
+            );
+        }
+    });
+
+    // 点
+    flat.point_bvh.for_each_in(vis_bbox, |idx| {
+        let pt = &flat.points[idx];
+        if highlighted(pt.layer) {
+            let s = view.world_to_screen(pt.at);
+            let p = center + Vec2::new(s[0], s[1]);
+            if rect.expand(8.0).contains(p) {
+                let color = color_of(pt.layer, pt.color);
+                shapes.push(egui::Shape::line_segment(
+                    [p - Vec2::new(4.0, 0.0), p + Vec2::new(4.0, 0.0)],
+                    Stroke::new(1.0, color),
+                ));
+                shapes.push(egui::Shape::line_segment(
+                    [p - Vec2::new(0.0, 4.0), p + Vec2::new(0.0, 4.0)],
+                    Stroke::new(1.0, color),
+                ));
+            }
+        }
+    });
+
+    // 文字
+    flat.text_bvh.for_each_in(vis_bbox, |idx| {
+        let ft = &flat.texts[idx];
+        if highlighted(ft.layer) {
+            let color = color_of(ft.layer, ft.color);
+            if let Some(shape) = text_shape(painter, center, view, &ft.text, color, min_text_px) {
+                shapes.push(shape);
+            }
+        }
+    });
+
+    // 惰性块几何
+    if let Some(lazy) = &flat.lazy {
+        let items = lazy.collect_visible(scene, vis_bbox, 1.0, 0.0, 512);
+        for item in &items {
+            lazy.ensure_local(scene, &item.key);
+        }
+        let cache = lazy.local_cache.borrow();
+        for item in &items {
+            let Some(entry) = cache.get(&item.key.cache_key()) else {
+                continue;
+            };
+            let xf = flatten::xf_from_bits(&item.key.xf);
+            for fill in &entry.fills {
+                if !highlighted(fill.layer) {
+                    continue;
+                }
+                let wb = xf_bbox(&fill.bbox, &xf);
+                if wb[2] < vis_bbox[0]
+                    || wb[0] > vis_bbox[2]
+                    || wb[3] < vis_bbox[1]
+                    || wb[1] > vis_bbox[3]
+                {
+                    continue;
+                }
+                let world_loops: Vec<Vec<[f64; 2]>> = fill
+                    .loops
+                    .iter()
+                    .map(|lp| lp.iter().map(|p| xf.apply(*p)).collect())
+                    .collect();
+                let world_fill = flatten::FlatFill {
+                    handle: fill.handle,
+                    layer: fill.layer,
+                    color: fill.color,
+                    bbox: wb,
+                    loops: world_loops,
+                };
+                draw_fill_one(shapes, center, view, &world_fill, dark, rgb_of);
+            }
+            for pl in &entry.polylines {
+                if !highlighted(pl.layer) {
+                    continue;
+                }
+                let wb = xf_bbox(&pl.bbox, &xf);
+                if wb[2] < vis_bbox[0]
+                    || wb[0] > vis_bbox[2]
+                    || wb[3] < vis_bbox[1]
+                    || wb[1] > vis_bbox[3]
+                {
+                    continue;
+                }
+                let _ = emit_xformed_polyline(
+                    shapes,
+                    &mut scratch,
+                    center,
+                    view,
+                    cull,
+                    scene,
+                    pl,
+                    &xf,
+                    &|_| true,
+                    color_of,
+                    lt_overrides,
+                    lw_overrides,
+                );
+            }
+            for pt in &entry.points {
+                if !highlighted(pt.layer) {
+                    continue;
+                }
+                let world = xf.apply(pt.at);
+                let s = view.world_to_screen(world);
+                let p = center + Vec2::new(s[0], s[1]);
+                if rect.expand(8.0).contains(p) {
+                    let color = color_of(pt.layer, pt.color);
+                    shapes.push(egui::Shape::line_segment(
+                        [p - Vec2::new(4.0, 0.0), p + Vec2::new(4.0, 0.0)],
+                        Stroke::new(1.0, color),
+                    ));
+                    shapes.push(egui::Shape::line_segment(
+                        [p - Vec2::new(0.0, 4.0), p + Vec2::new(0.0, 4.0)],
+                        Stroke::new(1.0, color),
+                    ));
+                }
+            }
+        }
+    }
 }
 
 /// 画布点击拾取：返回 (最优选择, 重叠选择菜单)。只读借用 doc，结果交给调用方写回。
@@ -5353,6 +6070,8 @@ fn draw_layout_viewports(
                     pl,
                     visible,
                     &|l, c| adapt_color(rgb_of(l, c), dark),
+                    &[],
+                    &[],
                 ) {
                     drawn_poly += 1;
                 }
@@ -5434,6 +6153,8 @@ fn draw_layout_viewports(
                             &xf,
                             visible,
                             &|l, c| adapt_color(rgb_of(l, c), dark),
+                            &[],
+                            &[],
                         ) {
                             drawn += 1;
                         }
@@ -5470,6 +6191,21 @@ fn draw_layout_viewports(
     }
 }
 
+/// 文字字体选择：SHX 工程字体（simplex/txt/mono/romans 等）用等宽字体替代，其余用比例字体。
+fn text_font_id(size: f32, style: &str) -> FontId {
+    let s = style.to_ascii_lowercase();
+    let mono = s.contains("shx")
+        || s.contains("txt")
+        || s.contains("simplex")
+        || s.contains("romans")
+        || s.contains("mono");
+    if mono {
+        FontId::new(size, egui::FontFamily::Monospace)
+    } else {
+        FontId::proportional(size)
+    }
+}
+
 fn text_shape(
     painter: &egui::Painter,
     center: Pos2,
@@ -5490,7 +6226,9 @@ fn text_shape(
     let draw_px = size_px.min(400.0) as f32;
     let s = view.world_to_screen(t.at);
     let pos = Pos2::new(center.x + s[0], center.y + s[1]);
-    let font = FontId::proportional(draw_px);
+    // 字体按内容/样式自动选择：SHX 工程字体（simplex/txt/mono/romans）用等宽替代；
+    // 其余用比例字体；CJK 字形经字体族回退自动落到 cjk 字体，无需显式判断。
+    let font = text_font_id(draw_px, &t.style);
     let h_align = match t.halign {
         1 => egui::Align::Center,
         2 => egui::Align::Max,
