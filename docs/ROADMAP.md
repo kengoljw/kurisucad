@@ -101,6 +101,21 @@
 - 验收：10+ 张真实 `.skp`（SketchUp 2017–2024 各版本）能打开、线稿可见、可测距；
 - 风险：OpenSKP 较新（3135 下载），需用真实文件做兼容性验证；不支持的旧版 .skp 要明确报错而非空图。
 
+#### P0 任务分解
+
+| # | 任务 | 依赖 | 产出 | 验收标准 |
+| --- | --- | --- | --- | --- |
+| P0-1 | 引入 `openskp` crate，写最小解析 demo（读 .skp → 打印版本/定义数/包围盒） | 无 | `examples/skp_probe` 或 cv-cli 子命令 | 能解析至少 1 个真实 .skp；非法文件返回明确错误 |
+| P0-2 | 调研 OpenSKP API：`SkpModel` 的 edges/faces/texts/layers/instances 结构，确定“二维投影线稿”提取方案（边→线段、面→边界线、组件实例→变换展开、图层→Scene.layers） | P0-1 | API 笔记 + 提取方案 | 明确每类几何到 `cv_core::Entity` 的映射表 |
+| P0-3 | 新增 `cv-skp` crate（或 cv-flatten 内模块）：`.skp → Scene` 转换器，输出 Scene NDJSON | P0-2 | `cv_skp::skp_to_scene(path, view_dir)` | 单测：构造/使用测试 .skp → Scene 非空、包围盒合理、图层映射正确 |
+| P0-4 | 投影策略：默认俯视（Top）+ 可选前/后/左/右/轴测；投影平面选择写入 meta | P0-3 | 投影参数 | 俯视投影线稿与 SketchUp 自身导出 DXF 视觉一致（抽样对比） |
+| P0-5 | 打开管线：`.skp` 扩展名/魔数分发 → skp_to_scene → 现有 Scene 装载；UI 状态栏显示“SketchUp 线稿预览 · 俯视投影” | P0-3 | cadview 可打开 .skp | 拖入/打开 .skp 出现二维线稿；测量、图层、查找可用 |
+| P0-6 | 文件对话框/关联/README/使用说明加 .skp；`cv-cli verify` 支持 .skp 分类 | P0-5 | 分发与文档更新 | verify 对 .skp 输出 ok/unsupported 分类；README 支持格式表更新 |
+| P0-7 | 真实样本回归：收集 ≥10 张 .skp（SU2017–2024、含组件/组/文字/图层），全部跑通或明确归类失败原因 | P0-5 | `docs/skp-verify-*.json` | ≥8 张 ok；失败样本有明确错误信息而非空图/崩溃 |
+| P0-8 | 性能：大 .skp（>50MB / >10 万面）线稿提取时间与内存基线，必要时加面数上限降级 | P0-7 | 性能记录 | 50MB 样本提取 <10s；内存 <500MB |
+
+**P0 依赖链**：P0-1 → P0-2 → P0-3 → P0-4 → P0-5 → {P0-6, P0-7} → P0-8。P0-6/P0-7 可与 P0-8 并行。
+
 ### P1：三维网格查看器骨架（4–8 周）— 与 P0 可并行
 
 - 新增 `MeshScene` 中间格式 + `cv-mesh` crate：
@@ -110,7 +125,28 @@
 - `.glb/.obj/.stl/.ply` 直接打开进 3D 视图；
 - 验收：100MB 内 glb/stl 正常旋转缩放，帧率 ≥30fps（核显）。
 
+#### P1 任务分解
+
+| # | 任务 | 依赖 | 产出 | 验收标准 |
+| --- | --- | --- | --- | --- |
+| P1-1 | 设计 `MeshScene` 中间格式：nodes（变换树）/ meshes（v/n/uv/索引）/ materials / layers / bounds；写 schema 文档 + serde 类型 | 无 | `cv-mesh` crate 骨架 + schema | serde round-trip 测试通过；schema 评审通过 |
+| P1-2 | glTF/GLB 解析：`gltf` crate → MeshScene；支持 mesh 节点变换、材质 baseColor、索引/非索引 | P1-1 | `gltf → MeshScene` | gltf crate 官方示例模型全部可解析；单元测试覆盖 node 变换与材质 |
+| P1-3 | OBJ 解析：`tobj` → MeshScene；MTL 材质基础支持 | P1-1 | `obj → MeshScene` | tobj 示例模型可解析；多材质/多组正确 |
+| P1-4 | STL 解析：`stl_io`（二进制+ASCII）→ MeshScene；无材质/图层，单节点 | P1-1 | `stl → MeshScene` | ASCII/binary STL 均可解析；>100MB 文件不 OOM |
+| P1-5 | PLY 解析：`ply-rs` → MeshScene（顶点色/面片） | P1-1 | `ply → MeshScene` | ply-rs 示例可解析；顶点色保留 |
+| P1-6 | 三维渲染器 `cv-mesh-render`：正交/透视轨道相机（旋转/平移/缩放）、深度测试（painter 或深度缓冲）、背面剔除、简单 Phong、线框模式、包围盒适配 | P1-1 | 渲染 crate | 立方体/球体模型渲染正确；线框/实体切换；包围盒自动取景 |
+| P1-7 | 打开管线：`.glb/.gltf/.obj/.stl/.ply` 扩展名分发 → MeshScene → cv-mesh 渲染；与现有二维标签页共存（新标签页类型） | P1-2~P1-6 | cadview 可打开 3D 文件 | 5 种格式均能打开并交互；二维 DWG 不受影响 |
+| P1-8 | UI：3D 视图工具栏（线框/实体、重置视角、包围盒）、状态栏（顶点数/面数/文件大小）、快捷键 | P1-7 | UI 完成 | 所有工具可用；快捷键不冲突 |
+| P1-9 | 性能基线：100MB glb/stl 在核显（HD5500 级）≥30fps；大网格视锥剔除 + 实例化；必要时 LOD | P1-7 | 性能报告 | 目标帧率达标；卡顿场景有降级策略 |
+| P1-10 | `cv-cli verify` 支持 3D 格式分类；README/使用说明/打包体积门禁更新 | P1-7 | 分发与文档 | verify 输出 ok/partial；包体 ≤35MB/≤20MB 不破 |
+| P1-11 | 回归：真实 3D 样本（glb/stl/obj 各 ≥5 个，不同来源）全部跑通或明确归类 | P1-7 | `docs/mesh-verify-*.json` | ≥80% ok；失败有明确原因 |
+
+**P1 依赖链**：P1-1 → {P1-2, P1-3, P1-4, P1-5}（四个解析器可并行）→ P1-6（渲染器可与解析并行开发，用假数据先测）→ P1-7 → {P1-8, P1-9} → {P1-10, P1-11}。
+
+**P0 ∥ P1**：两条线完全独立（P0 走 Scene 二维管线，P1 走 MeshScene 三维管线），可分给不同人/会话并行；唯一共享点是 `cv-app` 的打开分发和标签页类型，需要在 P1-7 / P0-5 集成时协调。
+
 ### P2：Rhino `.3dm` 与 B-rep 桥接（4–8 周）
+
 
 - `.3dm`：新增 `rhino-sidecar`（Python + rhino3dm 或 Node + rhino3dm）：
   - 提取曲线、边界、图层 → 生成 Scene NDJSON（二维图纸语义）；
