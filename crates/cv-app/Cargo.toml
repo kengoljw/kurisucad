@@ -16,6 +16,7 @@ cv-render = { path = "../cv-render" }
 cv-flatten = { path = "../cv-flatten" }
 cv-measure = { path = "../cv-measure" }
 cv-search = { path = "../cv-search" }
+cv-skp = { path = "../cv-skp" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rfd = "0.18"

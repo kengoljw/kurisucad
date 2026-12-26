@@ -47,6 +47,8 @@ pub(crate) enum Cmd {
     ExportPdf,
     ExportSheetsPdf,
     About,
+    /// SketchUp 线稿投影方式（Top/Front/Side/Isometric）。
+    SkpProjection(cv_skp::Projection),
 }
 
 /// 渲染菜单时只需读取的快照，避免菜单闭包里再借用整个应用状态。
@@ -71,6 +73,12 @@ pub(crate) struct MenuState {
     pub gray_mode: bool,
     pub has_annotations: bool,
     pub in_layout: bool,
+    /// 当前标签页是否为 SketchUp .skp（决定是否显示投影切换菜单）。
+    pub is_skp: bool,
+    /// 当前 .skp 投影方式。
+    pub skp_projection: Option<cv_skp::Projection>,
+    /// 加载中（投影切换需禁用）。
+    pub skp_loading: bool,
 }
 
 fn mi(ui: &mut egui::Ui, icon: &str, text: &str, selected: bool, enabled: bool) -> bool {
@@ -157,6 +165,23 @@ pub(crate) fn view_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
     }
     if mi(ui, "clear", "还原全部图层显示状态", false, true) {
         cmd = Some(Cmd::ClearLayerOverrides);
+    }
+    // SketchUp 线稿投影切换（仅 .skp 标签页显示）。
+    if st.is_skp {
+        ui.separator();
+        section(ui, "SketchUp 投影");
+        let cur = st.skp_projection.unwrap_or_default();
+        for p in [
+            cv_skp::Projection::Top,
+            cv_skp::Projection::Front,
+            cv_skp::Projection::Side,
+            cv_skp::Projection::Isometric,
+        ] {
+            let label = format!("{}投影", p.label());
+            if mi(ui, "fit_page", &label, cur == p, !st.skp_loading) {
+                cmd = Some(Cmd::SkpProjection(p));
+            }
+        }
     }
     cmd
 }
@@ -526,6 +551,19 @@ impl CadviewApp {
             gray_mode: tab.map_or(false, |t| t.gray_mode),
             has_annotations: tab.map_or(false, |t| !t.annotations.is_empty()),
             in_layout: tab.map_or(false, |t| t.layout.is_some()),
+            is_skp: tab.map_or(false, |t| {
+                t.file
+                    .as_ref()
+                    .map(|p| {
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.eq_ignore_ascii_case("skp"))
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false)
+            }),
+            skp_projection: tab.and_then(|t| t.skp_projection),
+            skp_loading: loading,
         }
     }
 
@@ -604,6 +642,12 @@ impl CadviewApp {
                 self.save_cfg();
             }
             Cmd::ToggleTheme => self.toggle_theme(),
+            Cmd::SkpProjection(p) => {
+                if let Some(doc) = self.active_mut() {
+                    doc.skp_projection = Some(p);
+                    self.reload_active(ctx);
+                }
+            }
             Cmd::HandTool => {
                 if let Some(doc) = self.active_mut() {
                     doc.hand_tool = !doc.hand_tool;

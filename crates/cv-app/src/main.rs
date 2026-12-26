@@ -457,6 +457,8 @@ struct TabState {
     needs_fit: bool,
     /// 下一次取景目标（初始加载时取主图框；空则适应全图）
     pending_fit_bbox: Option<[f64; 4]>,
+    /// 当前标签页为 .skp 时使用的投影方式；None = 其它格式/默认俯视。
+    skp_projection: Option<cv_skp::Projection>,
 }
 
 impl TabState {
@@ -503,6 +505,7 @@ impl TabState {
             status: String::from("就绪"),
             needs_fit: false,
             pending_fit_bbox: None,
+            skp_projection: None,
         }
     }
 
@@ -738,8 +741,9 @@ impl CadviewApp {
         let (tx, rx) = channel();
         tab.load_rx = Some(rx);
         let ctx = ctx.clone();
+        let projection = tab.skp_projection;
         std::thread::spawn(move || {
-            let res = load_scene(&path);
+            let res = load_scene(&path, projection);
             let _ = tx.send(LoadResult {
                 path: path.clone(),
                 res,
@@ -777,6 +781,7 @@ impl CadviewApp {
         std::thread::spawn(move || {
             let picked = rfd::FileDialog::new()
                 .add_filter("CAD 图纸", &["dwg", "dxf"])
+                .add_filter("SketchUp 模型", &["skp"])
                 .pick_files()
                 .unwrap_or_default();
             let _ = tx.send(picked);
@@ -1634,6 +1639,15 @@ impl CadviewApp {
                             st.push_str(&format!("（默认显示布局「{name}」）"));
                         }
                     }
+                    // 来源/投影提示（SketchUp 线稿等）。
+                    if let Some(label) = tab
+                        .scene
+                        .as_ref()
+                        .and_then(|s| s.meta.source.as_ref())
+                        .and_then(|src| src.label.as_deref())
+                    {
+                        st.push_str(&format!(" · {label}"));
+                    }
                     tab.status = st;
                     if truncated > 0 || bad_inserts > 0 || limited {
                         self.rt.log(&format!(
@@ -1887,7 +1901,36 @@ impl CadviewApp {
     }
 }
 
-fn load_scene(path: &Path) -> Result<(Scene, flatten::FlatScene, Option<[f64; 4]>), String> {
+/// 按扩展名/魔数判断是否为 SketchUp .skp 文件。
+/// VFF 与旧版 MFC 容器的头部魔数都是 `FF FE FF 0E`。
+fn is_skp_file(path: &Path) -> bool {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("skp"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    // 兜底：读头部 4 字节魔数。
+    if let Ok(mut f) = std::fs::File::open(path) {
+        use std::io::Read;
+        let mut buf = [0u8; 4];
+        if f.read_exact(&mut buf).is_ok() {
+            return buf == [0xFF, 0xFE, 0xFF, 0x0E];
+        }
+    }
+    false
+}
+
+fn load_scene(
+    path: &Path,
+    skp_projection: Option<cv_skp::Projection>,
+) -> Result<(Scene, flatten::FlatScene, Option<[f64; 4]>), String> {
+    // SketchUp .skp：走 cv-skp 线稿转换（不经 gocad 侧车）。
+    if is_skp_file(path) {
+        return load_skp_scene(path, skp_projection.unwrap_or_default());
+    }
     let exe = cv_engine::locate_sidecar().ok_or_else(|| {
         "找不到侧车 gocad.exe（请放在主程序同目录，或设置环境变量 CADVIEW_GOCAD）".to_string()
     })?;
@@ -1919,6 +1962,24 @@ fn load_scene(path: &Path) -> Result<(Scene, flatten::FlatScene, Option<[f64; 4]
     }
     let flat = flatten::flatten(&scene);
     // 主图框选择也放在后台线程，避免加载完成瞬间在 UI 线程扫描百万图元造成卡顿。
+    let main_sheet = pick_main_sheet(&scene, &flat);
+    Ok((scene, flat, main_sheet))
+}
+
+/// SketchUp .skp → 二维线稿 Scene（cv-skp），再展平。
+fn load_skp_scene(
+    path: &Path,
+    projection: cv_skp::Projection,
+) -> Result<(Scene, flatten::FlatScene, Option<[f64; 4]>), String> {
+    let opts = cv_skp::SkpOptions {
+        projection,
+        ..Default::default()
+    };
+    let scene = cv_skp::skp_to_scene(path, &opts).map_err(|e| e.to_string())?;
+    if scene.stats.entities == 0 && scene.stats.texts == 0 {
+        return Err("这张 SketchUp 文件没有可显示的线稿".to_string());
+    }
+    let flat = flatten::flatten(&scene);
     let main_sheet = pick_main_sheet(&scene, &flat);
     Ok((scene, flat, main_sheet))
 }

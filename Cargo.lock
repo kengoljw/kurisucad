@@ -729,6 +729,7 @@ dependencies = [
  "cv-render",
  "cv-scene",
  "cv-search",
+ "cv-skp",
  "eframe",
  "image",
  "lyon_path",
