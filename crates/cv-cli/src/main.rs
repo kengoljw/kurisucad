@@ -50,6 +50,12 @@ enum Command {
         #[arg(long, default_value_t = 120)]
         timeout: u64,
     },
+    /// 仅测试 openskp 可用性的 .skp 探测工具（开发用）。
+    SkpProbe {
+        /// .skp 文件路径
+        #[arg(required = true)]
+        file: String,
+    },
 }
 
 fn sidecar() -> Result<PathBuf, String> {
@@ -107,6 +113,83 @@ fn main() {
                         "{}",
                         json!({"ok": false, "sidecar": exe.to_string_lossy(), "error": e.to_string()})
                     );
+                    std::process::exit(1);
+                }
+            }
+        }
+        Command::SkpProbe { file } => {
+            let path = Path::new(&file);
+            if !path.is_file() {
+                eprintln!("文件不存在: {}", path.display());
+                std::process::exit(1);
+            }
+            match openskp::SkpFile::open(path) {
+                Ok(skp) => match skp.parse(&openskp::ParseOptions::default()) {
+                    Ok(model) => {
+                        // 统计全局包围盒（遍历顶层定义中的 face/edge 边界）
+                        let mut min = [f64::INFINITY; 3];
+                        let mut max = [f64::NEG_INFINITY; 3];
+                        for def in model.definitions.values() {
+                            for v in def.vertices.values() {
+                                min[0] = min[0].min(v.x);
+                                min[1] = min[1].min(v.y);
+                                min[2] = min[2].min(v.z);
+                                max[0] = max[0].max(v.x);
+                                max[1] = max[1].max(v.y);
+                                max[2] = max[2].max(v.z);
+                            }
+                            // 圆弧曲线（curve_id → ArcCurve）采样端点与中点，纳入包围盒
+                            for arc in def.arcs.values() {
+                                let r = arc.radius();
+                                let two_pi = 2.0 * std::f64::consts::PI;
+                                let sweep = if arc.is_full_circle() {
+                                    two_pi
+                                } else {
+                                    arc.end_angle - arc.start_angle
+                                };
+                                let n = (sweep.abs() / (two_pi / 16.0)).ceil() as i32 + 1;
+                                for i in 0..=n.max(2) {
+                                    let t =
+                                        arc.start_angle + sweep * (i as f64) / (n.max(1) as f64);
+                                    let (c, s) = (t.cos(), t.sin());
+                                    let p = [
+                                        arc.center[0] + r * (arc.x_axis[0] * c + arc.y_axis[0] * s),
+                                        arc.center[1] + r * (arc.x_axis[1] * c + arc.y_axis[1] * s),
+                                        arc.center[2] + r * (arc.x_axis[2] * c + arc.y_axis[2] * s),
+                                    ];
+                                    min[0] = min[0].min(p[0]);
+                                    min[1] = min[1].min(p[1]);
+                                    min[2] = min[2].min(p[2]);
+                                    max[0] = max[0].max(p[0]);
+                                    max[1] = max[1].max(p[1]);
+                                    max[2] = max[2].max(p[2]);
+                                }
+                            }
+                        }
+                        let size = path.metadata().map(|m| m.len()).unwrap_or(0);
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({
+                                "ok": true,
+                                "file": file,
+                                "size_bytes": size,
+                                "version": model.version,
+                                "definitions": model.definitions.len(),
+                                "layers": model.layers.len(),
+                                "bbox_min": min,
+                                "bbox_max": max,
+                                "bbox_size": [max[0]-min[0], max[1]-min[1], max[2]-min[2]],
+                            }))
+                            .unwrap_or_default()
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("openskp 解析失败: {}", e);
+                        std::process::exit(1);
+                    }
+                },
+                Err(e) => {
+                    eprintln!("openskp 打开失败: {}", e);
                     std::process::exit(1);
                 }
             }

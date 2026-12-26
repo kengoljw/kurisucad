@@ -746,6 +746,7 @@ dependencies = [
  "cv-core",
  "cv-engine",
  "cv-scene",
+ "openskp",
  "serde_json",
 ]
 
@@ -2267,6 +2268,12 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "openskp"
+version = "1.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8a994c658ac5a0e7010c04c0fa7f1e7479755a497e3ca8d76504a5ee9d7d797"
 
 [[package]]
 name = "orbclient"

@@ -14,3 +14,4 @@ cv-scene = { path = "../cv-scene" }
 cv-engine = { path = "../cv-engine" }
 clap.workspace = true
 serde_json.workspace = true
+openskp = "1.11.0"
