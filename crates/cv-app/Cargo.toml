@@ -17,6 +17,7 @@ cv-flatten = { path = "../cv-flatten" }
 cv-measure = { path = "../cv-measure" }
 cv-search = { path = "../cv-search" }
 cv-skp = { path = "../cv-skp" }
+cv-mesh = { path = "../cv-mesh", default-features = false, features = ["gltf", "obj", "stl", "ply"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rfd = "0.18"

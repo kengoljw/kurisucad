@@ -56,6 +56,15 @@ enum Command {
         #[arg(required = true)]
         file: String,
     },
+    /// 网格文件（glTF/OBJ/STL/PLY）解析探测：打印顶点/面/材质/包围盒。
+    MeshProbe {
+        /// 网格文件路径（.glb/.gltf/.obj/.stl/.ply）
+        #[arg(required = true)]
+        file: String,
+        /// 是否输出三角形/顶点明细（默认仅摘要）。
+        #[arg(long, default_value_t = false)]
+        verbose: bool,
+    },
 }
 
 fn sidecar() -> Result<PathBuf, String> {
@@ -258,6 +267,9 @@ fn main() {
                 }
             }
         }
+        Command::MeshProbe { file, verbose } => {
+            probe_mesh(Path::new(&file), verbose);
+        }
     }
 }
 
@@ -394,4 +406,122 @@ fn verify(files: &[String], timeout: Duration) -> Value {
         "failed": total - ok,
         "results": results,
     })
+}
+
+/// 网格文件解析探测：打印元数据、节点/网格/原元/材质统计与包围盒。
+fn probe_mesh(path: &Path, verbose: bool) {
+    let label = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("<unknown>");
+    let size = path.metadata().map(|m| m.len()).unwrap_or(0);
+
+    if !path.is_file() {
+        eprintln!("mesh-probe: 文件不存在: {}", path.display());
+        std::process::exit(1);
+    }
+
+    // 若无 parser feature，则直接打印"未启用"，避免依赖（不依赖编译特性。
+    let started = Instant::now();
+    match cv_mesh::import(path, cv_mesh::FeaturesHint::default()) {
+        Ok(scene) => {
+            let elapsed = started.elapsed().as_millis() as u64;
+            let b = &scene.bounds;
+            let center = b.center();
+            let size3 = b.size();
+            let mut verts = 0usize;
+            let mut tris = 0usize;
+            let mut nodes_with_mesh = 0usize;
+            for m in &scene.meshes {
+                for p in &m.primitives {
+                    verts += p.positions.len();
+                    if p.indices.is_empty() {
+                        tris += p.positions.len() / 3;
+                    } else {
+                        tris += p.indices.len() / 3;
+                    }
+                }
+            }
+            for n in &scene.nodes {
+                if n.mesh.is_some() {
+                    nodes_with_mesh += 1;
+                }
+            }
+
+            let mut report = json!({
+                "ok": true,
+                "file": label,
+                "size_bytes": size,
+                "format": scene.meta.format,
+                "version": scene.meta.version,
+                "units": scene.meta.units,
+                "elapsed_ms": elapsed,
+                "nodes": scene.nodes.len(),
+                "nodes_with_mesh": nodes_with_mesh,
+                "meshes": scene.meshes.len(),
+                "primitives": scene.meshes.iter().map(|m| m.primitives.len()).sum::<usize>(),
+                "vertices": verts,
+                "triangles": tris,
+                "materials": scene.materials.len(),
+                "layers": scene.layers.len(),
+                "bounds_min": b.min,
+                "bounds_max": b.max,
+                "bounds_center": center,
+                "bounds_size": size3,
+            });
+
+            if verbose {
+                let mut nodes = Vec::new();
+                for (i, n) in scene.nodes.iter().enumerate() {
+                    let mut children = Vec::new();
+                    for c in &n.children {
+                        children.push(
+                            scene
+                                .nodes
+                                .get(*c)
+                                .map(|x| x.name.clone())
+                                .unwrap_or_default(),
+                        );
+                    }
+                    let mut prims = Vec::new();
+                    if let Some(mid) = n.mesh {
+                        if let Some(m) = scene.meshes.get(mid) {
+                            for (pi, p) in m.primitives.iter().enumerate() {
+                                prims.push(json!({
+                                    "index": pi,
+                                    "mode": format!("{:?}", p.mode),
+                                    "verts": p.positions.len(),
+                                    "tris": if p.indices.is_empty() { p.positions.len() / 3 } else { p.indices.len() / 3 },
+                                    "material": p.material,
+                                }));
+                            }
+                        }
+                    }
+                    nodes.push(json!({
+                        "index": i,
+                        "name": n.name,
+                        "layer": n.layer,
+                        "visible": n.visible,
+                        "mesh": n.mesh,
+                        "children": children,
+                        "primitives": prims,
+                    }));
+                }
+                report["nodes_detail"] = json!(nodes);
+            }
+
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).unwrap_or_default()
+            );
+        }
+        Err(e) => {
+            eprintln!("mesh-probe: {e}");
+            println!(
+                "{}",
+                json!({"ok": false, "file": label, "size_bytes": size, "error": e.to_string()})
+            );
+            std::process::exit(1);
+        }
+    }
 }

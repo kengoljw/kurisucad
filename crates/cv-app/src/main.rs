@@ -25,11 +25,13 @@ mod tabs;
 mod theme;
 #[allow(dead_code)]
 mod titlebar;
+mod view3d;
 #[allow(dead_code)]
 mod winbar;
 
 use commands::Cmd;
 use cv_core::{Scene, Text, View};
+use cv_mesh::scene::{multiply_mat4, IDENTITY_MAT4};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
@@ -327,6 +329,8 @@ fn hash_layers(
 struct LoadResult {
     path: PathBuf,
     res: Result<(Scene, flatten::FlatScene, Option<[f64; 4]>), String>,
+    /// 三维网格场景（mesh 格式非 None 时）。
+    mesh: Option<cv_mesh::MeshScene>,
 }
 
 struct ExportResult {
@@ -459,6 +463,14 @@ struct TabState {
     pending_fit_bbox: Option<[f64; 4]>,
     /// 当前标签页为 .skp 时使用的投影方式；None = 其它格式/默认俯视。
     skp_projection: Option<cv_skp::Projection>,
+    /// 三维网格场景（与 scene 互斥；有值时走 3D 线框查看）。
+    mesh: Option<cv_mesh::MeshScene>,
+    /// 轨道相机。
+    mesh_camera: view3d::OrbitCamera,
+    /// 3D 显示模式。
+    mesh_mode: view3d::MeshViewMode,
+    /// 下一次取景目标（3D）。
+    mesh_needs_fit: bool,
 }
 
 impl TabState {
@@ -506,6 +518,10 @@ impl TabState {
             needs_fit: false,
             pending_fit_bbox: None,
             skp_projection: None,
+            mesh: None,
+            mesh_camera: view3d::OrbitCamera::default(),
+            mesh_mode: view3d::MeshViewMode::default(),
+            mesh_needs_fit: false,
         }
     }
 
@@ -742,12 +758,24 @@ impl CadviewApp {
         tab.load_rx = Some(rx);
         let ctx = ctx.clone();
         let projection = tab.skp_projection;
+        let is_mesh = is_mesh_file(&path);
         std::thread::spawn(move || {
-            let res = load_scene(&path, projection);
-            let _ = tx.send(LoadResult {
-                path: path.clone(),
-                res,
-            });
+            if is_mesh {
+                let res = load_mesh_scene(&path);
+                let mesh = res.clone().ok();
+                let _ = tx.send(LoadResult {
+                    path: path.clone(),
+                    res: res.map(|ms| (Scene::default(), flatten::FlatScene::default(), None)),
+                    mesh,
+                });
+            } else {
+                let res = load_scene(&path, projection);
+                let _ = tx.send(LoadResult {
+                    path: path.clone(),
+                    res,
+                    mesh: None,
+                });
+            }
             ctx.request_repaint();
         });
     }
@@ -780,8 +808,13 @@ impl CadviewApp {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let picked = rfd::FileDialog::new()
+                .add_filter(
+                    "CAD / 3D",
+                    &["dwg", "dxf", "skp", "gltf", "glb", "obj", "stl", "ply"],
+                )
                 .add_filter("CAD 图纸", &["dwg", "dxf"])
                 .add_filter("SketchUp 模型", &["skp"])
+                .add_filter("三维网格", &["gltf", "glb", "obj", "stl", "ply"])
                 .pick_files()
                 .unwrap_or_default();
             let _ = tx.send(picked);
@@ -1547,6 +1580,7 @@ impl CadviewApp {
                     let msg = LoadResult {
                         path: tab.file.clone().unwrap_or_default(),
                         res: Err("加载线程意外结束".to_string()),
+                        mesh: None,
                     };
                     done_loads.push((i, msg));
                 }
@@ -1558,6 +1592,35 @@ impl CadviewApp {
             tab.loading = false;
             match msg.res {
                 Ok((scene, mut flat, mut main_sheet)) => {
+                    let mesh_scene = msg.mesh;
+                    if let Some(ms) = &mesh_scene {
+                        // 三维网格：走 3D 线框视图（scene/flat 为空）。
+                        let _ = (&mut flat, &mut main_sheet);
+                        self.tabs[i].scene = None;
+                        self.tabs[i].flat = None;
+                        self.tabs[i].model_flat = None;
+                        self.tabs[i].mesh = Some(ms.clone());
+                        self.tabs[i].mesh_camera = view3d::OrbitCamera::default();
+                        self.tabs[i].mesh_mode = view3d::MeshViewMode::default();
+                        self.tabs[i].mesh_needs_fit = true;
+                        self.tabs[i].loading = false;
+                        self.tabs[i].pending_fit_bbox = None;
+                        self.tabs[i].needs_fit = false;
+                        self.tabs[i].file = Some(msg.path);
+                        let diag = ms.bounds.size();
+                        let diag_len =
+                            (diag[0] * diag[0] + diag[1] * diag[1] + diag[2] * diag[2]).sqrt();
+                        self.tabs[i].status = format!(
+                            "已加载 3D 网格：{} · {} 节点 / {} 原元 · 顶点 {} · 面 {}（拖拽旋转 / 滚轮缩放）",
+                            ms.meta.format,
+                            ms.nodes.len(),
+                            ms.meshes.len(),
+                            ms.meshes.iter().map(|m| m.primitives.iter().map(|p| p.positions.len()).sum::<usize>()).sum::<usize>(),
+                            ms.meshes.iter().map(|m| m.primitives.iter().map(|p| if p.indices.is_empty() { p.positions.len()/3 } else { p.indices.len()/3 }).sum::<usize>()).sum::<usize>()
+                        );
+                        let _ = diag_len;
+                        continue;
+                    }
                     let mut initial_layout: Option<usize> = None;
                     let mut model_flat: Option<flatten::FlatScene> = None;
                     // 模型空间没有可绘制内容但图纸空间有布局：默认直接打开第一个布局。
@@ -1964,6 +2027,23 @@ fn load_scene(
     // 主图框选择也放在后台线程，避免加载完成瞬间在 UI 线程扫描百万图元造成卡顿。
     let main_sheet = pick_main_sheet(&scene, &flat);
     Ok((scene, flat, main_sheet))
+}
+
+/// 判断是否为三维网格格式（glTF/OBJ/STL/PLY）。
+fn is_mesh_file(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("gltf") | Some("glb") | Some("obj") | Some("stl") | Some("ply")
+    )
+}
+
+/// 网格文件 → cv_mesh::MeshScene（3D 线框查看用）。
+fn load_mesh_scene(path: &Path) -> Result<cv_mesh::MeshScene, String> {
+    cv_mesh::import(path, cv_mesh::FeaturesHint::default())
+        .map_err(|e| format!("网格解析失败：{e}"))
 }
 
 /// SketchUp .skp → 二维线稿 Scene（cv-skp），再展平。
@@ -3788,6 +3868,13 @@ impl eframe::App for CadviewApp {
             };
 
             let vp = [rect.width() as f64, rect.height() as f64];
+
+            // 3D 网格模式：轨道相机 + 线框绘制，跳过 2D 交互。
+            if doc.mesh.is_some() {
+                render_mesh_tab(doc, &response, &painter, rect, &ctx, vp);
+                return;
+            }
+
             if let Some(b) = doc.pending_fit_bbox.take() {
                 doc.view = cv_render::fit_bbox(b, vp);
                 doc.needs_fit = false;
@@ -5972,6 +6059,262 @@ fn emit_highlight_overlay(
 }
 
 /// 画布点击拾取：返回 (最优选择, 重叠选择菜单)。只读借用 doc，结果交给调用方写回。
+
+/// 3D 网格标签页绘制与交互（轨道相机 + 线框）。
+fn render_mesh_tab(
+    doc: &mut TabState,
+    response: &egui::Response,
+    painter: &egui::Painter,
+    rect: Rect,
+    ctx: &egui::Context,
+    vp: [f64; 2],
+) {
+    let Some(scene) = doc.mesh.as_ref() else {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "3D 网格未加载",
+            FontId::proportional(15.0),
+            ctx.global_style().visuals.weak_text_color(),
+        );
+        return;
+    };
+
+    // 取景
+    if doc.mesh_needs_fit {
+        view3d::fit_camera(&mut doc.mesh_camera, &scene.bounds, vp);
+        doc.mesh_needs_fit = false;
+        doc.last_interaction = std::time::Instant::now();
+    }
+
+    // 交互：左键拖拽旋转，中键/右键拖拽平移，滚轮缩放，双击适应
+    if response.dragged() {
+        let delta = response.drag_delta();
+        if response.dragged_by(egui::PointerButton::Primary) {
+            doc.mesh_camera.rotate(
+                -(delta.x as f64) / (vp[0].max(1.0)),
+                (delta.y as f64) / (vp[1].max(1.0)),
+            );
+            doc.last_interaction = std::time::Instant::now();
+        } else if response.dragged_by(egui::PointerButton::Middle)
+            || response.dragged_by(egui::PointerButton::Secondary)
+        {
+            let r = doc.mesh_camera.right();
+            let u = doc.mesh_camera.camera_up();
+            let pan = doc.mesh_camera.distance * 0.002;
+            doc.mesh_camera.pan(
+                [
+                    -r[0] * delta.x as f64 * pan,
+                    -r[1] * delta.x as f64 * pan,
+                    -r[2] * delta.x as f64 * pan,
+                ],
+                [
+                    u[0] * delta.y as f64 * pan,
+                    u[1] * delta.y as f64 * pan,
+                    u[2] * delta.y as f64 * pan,
+                ],
+                1.0,
+            );
+            doc.last_interaction = std::time::Instant::now();
+        }
+    }
+    if response.hovered() {
+        let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+        if scroll.abs() > 0.0 {
+            let factor = (1.0 - (scroll as f64) * 0.002).clamp(0.5, 2.0);
+            doc.mesh_camera.zoom(factor);
+            doc.last_interaction = std::time::Instant::now();
+        }
+    }
+    if response.double_clicked() {
+        view3d::fit_camera(&mut doc.mesh_camera, &scene.bounds, vp);
+        doc.mesh_needs_fit = false;
+        doc.last_interaction = std::time::Instant::now();
+    }
+
+    let stroke_color = if ctx.global_style().visuals.dark_mode {
+        Color32::from_rgb(140, 200, 255)
+    } else {
+        Color32::from_rgb(30, 90, 160)
+    };
+    let point_color = if ctx.global_style().visuals.dark_mode {
+        Color32::from_rgb(255, 210, 120)
+    } else {
+        Color32::from_rgb(180, 80, 20)
+    };
+
+    let origin = rect.left_top();
+    let to_screen = |p: [f64; 3]| -> Option<Pos2> {
+        doc.mesh_camera
+            .world_to_screen(p, vp)
+            .map(|s| Pos2::new(origin.x + s[0], origin.y + s[1]))
+    };
+
+    let draw_wire = matches!(
+        doc.mesh_mode,
+        view3d::MeshViewMode::Wireframe | view3d::MeshViewMode::WireframeAndPoints
+    );
+    let draw_pts = matches!(
+        doc.mesh_mode,
+        view3d::MeshViewMode::Points | view3d::MeshViewMode::WireframeAndPoints
+    );
+
+    let mut line_count = 0usize;
+    let max_lines = 200_000usize; // 防止超大模型卡死 UI
+
+    // 递归绘制节点树
+    let mut stack: Vec<(usize, [f64; 16])> = scene
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(i, n)| {
+            // 只从根节点开始（没有其他节点把它当 child 的）
+            // 简单策略：遍历所有节点；但避免重复绘制子节点
+            let _ = i;
+            let _ = n;
+            true
+        })
+        .map(|(i, _)| (i, IDENTITY_MAT4))
+        .collect();
+    // 更稳妥：找根节点
+    let mut is_child = vec![false; scene.nodes.len()];
+    for n in &scene.nodes {
+        for &c in &n.children {
+            if c < is_child.len() {
+                is_child[c] = true;
+            }
+        }
+    }
+    stack.clear();
+    for (i, _) in scene.nodes.iter().enumerate() {
+        if !is_child[i] {
+            stack.push((i, IDENTITY_MAT4));
+        }
+    }
+
+    while let Some((ni, parent_mat)) = stack.pop() {
+        let Some(node) = scene.nodes.get(ni) else {
+            continue;
+        };
+        if !node.visible {
+            continue;
+        }
+        let world_mat = multiply_mat4(&parent_mat, &node.transform);
+        if let Some(mi) = node.mesh {
+            if let Some(mesh) = scene.meshes.get(mi) {
+                for prim in &mesh.primitives {
+                    match prim.mode {
+                        cv_mesh::scene::PrimitiveMode::Triangles => {
+                            if draw_wire {
+                                let idxs: Vec<u32> = if prim.indices.is_empty() {
+                                    (0..prim.positions.len() as u32).collect()
+                                } else {
+                                    prim.indices.clone()
+                                };
+                                let mut i = 0usize;
+                                while i + 2 < idxs.len() && line_count < max_lines {
+                                    let a = idxs[i] as usize;
+                                    let b = idxs[i + 1] as usize;
+                                    let c = idxs[i + 2] as usize;
+                                    if a < prim.positions.len()
+                                        && b < prim.positions.len()
+                                        && c < prim.positions.len()
+                                    {
+                                        let pa =
+                                            view3d::transform_vec4(&world_mat, prim.positions[a]);
+                                        let pb =
+                                            view3d::transform_vec4(&world_mat, prim.positions[b]);
+                                        let pc =
+                                            view3d::transform_vec4(&world_mat, prim.positions[c]);
+                                        if let (Some(sa), Some(sb)) = (to_screen(pa), to_screen(pb))
+                                        {
+                                            painter.line_segment(
+                                                [sa, sb],
+                                                Stroke::new(1.0, stroke_color),
+                                            );
+                                            line_count += 1;
+                                        }
+                                        if let (Some(sb), Some(sc)) = (to_screen(pb), to_screen(pc))
+                                        {
+                                            painter.line_segment(
+                                                [sb, sc],
+                                                Stroke::new(1.0, stroke_color),
+                                            );
+                                            line_count += 1;
+                                        }
+                                        if let (Some(sc), Some(sa)) = (to_screen(pc), to_screen(pa))
+                                        {
+                                            painter.line_segment(
+                                                [sc, sa],
+                                                Stroke::new(1.0, stroke_color),
+                                            );
+                                            line_count += 1;
+                                        }
+                                    }
+                                    i += 3;
+                                }
+                            }
+                            if draw_pts {
+                                for p in &prim.positions {
+                                    let wp = view3d::transform_vec4(&world_mat, *p);
+                                    if let Some(sp) = to_screen(wp) {
+                                        painter.circle_filled(sp, 1.5, point_color);
+                                    }
+                                }
+                            }
+                        }
+                        cv_mesh::scene::PrimitiveMode::Lines => {
+                            let idxs: Vec<u32> = if prim.indices.is_empty() {
+                                (0..prim.positions.len() as u32).collect()
+                            } else {
+                                prim.indices.clone()
+                            };
+                            let mut i = 0usize;
+                            while i + 1 < idxs.len() && line_count < max_lines {
+                                let a = idxs[i] as usize;
+                                let b = idxs[i + 1] as usize;
+                                if a < prim.positions.len() && b < prim.positions.len() {
+                                    let pa = view3d::transform_vec4(&world_mat, prim.positions[a]);
+                                    let pb = view3d::transform_vec4(&world_mat, prim.positions[b]);
+                                    if let (Some(sa), Some(sb)) = (to_screen(pa), to_screen(pb)) {
+                                        painter
+                                            .line_segment([sa, sb], Stroke::new(1.0, stroke_color));
+                                        line_count += 1;
+                                    }
+                                }
+                                i += 2;
+                            }
+                        }
+                        cv_mesh::scene::PrimitiveMode::Points => {
+                            for p in &prim.positions {
+                                let wp = view3d::transform_vec4(&world_mat, *p);
+                                if let Some(sp) = to_screen(wp) {
+                                    painter.circle_filled(sp, 1.8, point_color);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for &c in &node.children {
+            stack.push((c, world_mat));
+        }
+    }
+
+    // 左下角提示
+    let hint = format!(
+        "3D {}  线段 {}  |  左键旋转  滚轮缩放  中键平移  双击适应",
+        scene.meta.format, line_count
+    );
+    painter.text(
+        rect.left_bottom() + Vec2::new(8.0, -8.0),
+        egui::Align2::LEFT_BOTTOM,
+        hint,
+        FontId::proportional(12.0),
+        ctx.global_style().visuals.weak_text_color(),
+    );
+}
 fn pick_at(
     doc: &TabState,
     pos: Pos2,

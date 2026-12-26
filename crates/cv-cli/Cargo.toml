@@ -15,3 +15,4 @@ cv-engine = { path = "../cv-engine" }
 clap.workspace = true
 serde_json.workspace = true
 openskp = "1.11.0"
+cv-mesh = { path = "../cv-mesh", default-features = false, features = ["all"] }
