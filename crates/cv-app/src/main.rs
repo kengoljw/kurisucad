@@ -2978,11 +2978,12 @@ impl eframe::App for CadviewApp {
                                         .striped(true)
                                         .show(ui, |ui| {
                                             ui.label("版本");
-                                            let vlabel = dwg_version_label(&scene.meta.dwg);
+                                            let dwg = scene.meta.dwg.as_str();
+                                            let vlabel = dwg_version_label(dwg);
                                             ui.label(if vlabel.is_empty() {
-                                                scene.meta.dwg.clone()
+                                                dwg.to_string()
                                             } else {
-                                                format!("{} · {}", scene.meta.dwg, vlabel)
+                                                format!("{dwg} · {vlabel}")
                                             });
                                             ui.end_row();
                                             ui.label("单位");
@@ -3999,13 +4000,15 @@ impl eframe::App for CadviewApp {
                     }
                 }
                 if let Some(sel) = doc.selected {
-                    let lname = scene
+                    let sel_label = match scene
                         .layers
                         .get(sel.layer as usize)
-                        .map(|l| l.name.clone())
+                        .map(|l| l.name.as_str())
                         .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| format!("图层 {}", sel.layer));
-                    let sel_label = format!("已选{} · {}", sel.kind_label(), lname);
+                    {
+                        Some(lname) => format!("已选{} · {}", sel.kind_label(), lname),
+                        None => format!("已选{} · 图层 {}", sel.kind_label(), sel.layer),
+                    };
                     markup::draw_selection(
                         &clip_painter,
                         center,

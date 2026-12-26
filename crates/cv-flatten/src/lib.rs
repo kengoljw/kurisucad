@@ -8,13 +8,14 @@ use cv_render::Xform;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 /// 一条已展开到世界坐标的折线。
 pub struct FlatPolyline {
     pub handle: u64,
     pub layer: u16,
     pub color: Option<[u8; 3]>,
-    pub linetype: Option<String>,
+    pub linetype: Option<std::sync::Arc<str>>,
     pub lineweight: Option<f32>,
     /// 世界坐标包围盒 [minx,miny,maxx,maxy]（视口剔除用）。
     pub bbox: [f64; 4],
@@ -797,6 +798,7 @@ fn emit_geometry<S: PrimSink>(e: &Entity, xf: Xform, ctx: LayerCtx, scratch: &mu
                 // 图案填充：按真实 deflines（已含角度/比例）生成划线族，
                 // 局部坐标生成后统一应用当前块变换。
                 let local_segs = hatch_pattern_segments(loops, deflines, pattern, *angle, *scale);
+                let linetype: Option<Arc<str>> = e.linetype.as_deref().map(Arc::from);
                 for (a, b) in local_segs {
                     let a = xf.apply(a);
                     let b = xf.apply(b);
@@ -804,7 +806,7 @@ fn emit_geometry<S: PrimSink>(e: &Entity, xf: Xform, ctx: LayerCtx, scratch: &mu
                         handle: e.handle,
                         layer: ctx.layer,
                         color: ctx.color,
-                        linetype: e.linetype.clone(),
+                        linetype: linetype.clone(),
                         lineweight: e.lineweight,
                         bbox: [
                             a[0].min(b[0]),
@@ -822,6 +824,7 @@ fn emit_geometry<S: PrimSink>(e: &Entity, xf: Xform, ctx: LayerCtx, scratch: &mu
         _ => {
             let mut polys = std::mem::take(&mut scratch.polys);
             cv_render::entity_polylines_fixed_into(e, &mut polys);
+            let linetype: Option<Arc<str>> = e.linetype.as_deref().map(Arc::from);
             for mut poly in polys.drain(..) {
                 if poly.len() < 2 {
                     continue;
@@ -844,7 +847,7 @@ fn emit_geometry<S: PrimSink>(e: &Entity, xf: Xform, ctx: LayerCtx, scratch: &mu
                     handle: e.handle,
                     layer: ctx.layer,
                     color: ctx.color,
-                    linetype: e.linetype.clone(),
+                    linetype: linetype.clone(),
                     lineweight: e.lineweight,
                     bbox,
                     pts: poly,

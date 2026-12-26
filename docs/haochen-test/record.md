@@ -276,6 +276,13 @@ CADVIEW_GOCAD='D:\liang.jiwei\Documents\kurisuCAD\gocad.exe' \
 - 验证：`cargo test --workspace` 全过（cv-app 19 项）；Linux 交叉 check 通过；
   `scripts/package.ps1` 重新打包+冒烟通过（11.63 MB / 5.23 MB）。
 
+### P2 低优先收尾（2026-12-26，L3/U5）
+- **L3**：`FlatPolyline.linetype` 由 `Option<String>` 改为 `Option<Arc<str>>`，
+  在 `emit_geometry` 每个实体只分配/转换一次线型名，逐折线（含 HATCH 多段、通用多段）
+  改为克隆 `Arc`；绘制侧 `as_deref()` 语义不变。
+- **U5**：选中图层标签与信息面板 DWG 版本号去掉每帧多余 `clone()`。
+- 验证：`cargo test --workspace` 全过（cv-app 19、cv-flatten 9）；Linux 交叉 check 通过。
+
 ## 回滚
 
 本记录是新增测试留档，不影响程序数据；回滚命令如下（已在临时副本上实跑验证）：

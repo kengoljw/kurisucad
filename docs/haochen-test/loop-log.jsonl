@@ -24,3 +24,4 @@
 {"date":"2026-12-26","doc":"record.md","ring":"留痕","what":"P2续：U4填充/点截断状态栏提示、U6字体缺失提示、M5搜索200高亮悬停说明、M2临时目录纳秒随机后缀、M4 package.ps1体积断言(35/20MB)+包内cv-cli verify冒烟(11.59/5.21MB通过)","by":"cindy"}
 {"date":"2026-12-26","doc":"record.md","ring":"留痕","what":"H2第二步：cv-scene 去 Value 树改强类型逐行解析+宽松字段类型；新增typed测试(cv-scene 9/9)；workspace全过；cv-cli verify 57 testdata+K1/t3真实样本全ok；Linux check通过；package.ps1重新冒烟通过(11.63/5.22MB)","by":"cindy"}
 {"date":"2026-12-26","doc":"record.md","ring":"留痕","what":"P2收尾：M6管道随机后缀+token格式单测；M3关联脚本备份/还原改PowerShell并实测&路径与含引号值；L4 AC1032年份单源+U3 400px帮助；L6 verify JSON脱敏；workspace全过(cv-app 19)；Linux check通过；package.ps1重新打包冒烟通过(11.63/5.23MB)","by":"cindy"}
+{"date":"2026-12-26","doc":"record.md","ring":"留痕","what":"P2低优先收尾：L3 FlatPolyline.linetype改Option<Arc<str>>每实体转换一次；U5 选中标签/DWG版本去掉每帧clone；workspace全过(cv-app 19/cv-flatten 9)；Linux check通过","by":"cindy"}
