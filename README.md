@@ -6,6 +6,13 @@
 
 <p align="center"><strong>图纸打开就看，尺寸量得准，绿色一个文件夹带走。</strong></p>
 
+**功能总览**：Windows 10/11 上的 DWG/DXF 看图与测量小工具。免安装、免登录、不联网，解压一个文件夹就能用。
+
+- **看**：DWG R9–R2018+ 与 DXF（ASCII / 二进制）直接打开；线、弧、多段线、文字、块引用、实体与**图案填充**按图层颜色绘制；模型空间与布局、多标签、图层开关/独显/灰显标亮。
+- **量**：距离、连续长度、面积周长、三点角度、三点半径直径，端点自动吸附，标注留在画布上。
+- **找与导出**：文字查找高亮跳转；当前视图或框选窗口导出 PNG/PDF，整图 PNG/SVG/PDF，按图框拆多页 PDF。
+- **工程化**：侧车 `gocad.exe` 负责解析/渲染，主程序 `cadview.exe` 负责界面；`cv-cli verify` 无界面批量校验；`scripts/package.ps1` 一键打包并带冒烟与体积门禁。
+
 <p align="center">
   <a href="https://github.com/kengoljw/kurisucad/releases/latest"><img src="https://img.shields.io/github/v/release/kengoljw/kurisucad?label=stable" alt="stable release"></a>
   <a href="https://github.com/kengoljw/kurisucad/stargazers"><img src="https://img.shields.io/github/stars/kengoljw/kurisucad?style=flat&amp;label=Stars" alt="GitHub Stars"></a>
@@ -50,7 +57,7 @@ DWG R9–R2018+（AC1004–AC1032）和 DXF（ASCII / 二进制）都能直接�
 - 静态链接 C 运行库，目标机不用装 VC++ Redist
 - 只读 U 盘 / 只读目录也能跑：配置和日志自动改写到 `%TEMP%\cadview-<pid>`，退出清理
 - 正常情况用程序目录下 `data\`：`cadview.toml`（主题、面板开关、窗口尺寸）、`recent.txt`（最近 10 个文件）、`logs\cadview-YYYYMMDD.log`
-- 单实例命名管道 `\\.\pipe\cadview-<会话ID>`：再点一次图纸，文件交给已开的窗口，不弹第二个
+- 单实例命名管道 `\\.\pipe\cadview-<会话ID>-<随机后缀>`：再点一次图纸，文件交给已开的窗口，不弹第二个；后缀与握手随机数写在用户目录的 token 文件里（旧版无后缀管道仍可连接）
 - 随包附带 `注册文件关联.bat` / `取消文件关联.bat`（只写当前用户 HKCU），不运行就不会动注册表
 
 ## 深色也好看
