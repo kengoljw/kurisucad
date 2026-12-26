@@ -87,13 +87,14 @@ fn main() -> eframe::Result<()> {
         APP_NAME,
         options,
         Box::new(move |cc| {
-            setup_cjk_font(&cc.egui_ctx);
+            let cjk_ok = setup_cjk_font(&cc.egui_ctx);
             Ok(Box::new(CadviewApp::new(
                 rt,
                 cfg,
                 initial_file,
                 instance_rx,
                 cc.egui_ctx.clone(),
+                cjk_ok,
             )))
         }),
     );
@@ -102,7 +103,7 @@ fn main() -> eframe::Result<()> {
 }
 
 /// 加载系统中文 TrueType 字体（不内嵌字体，控制体积）。找不到则用 egui 默认字体。
-fn setup_cjk_font(ctx: &egui::Context) {
+fn setup_cjk_font(ctx: &egui::Context) -> bool {
     let candidates = [
         r"C:\Windows\Fonts\msyh.ttc",
         r"C:\Windows\Fonts\msyh.ttf",
@@ -124,9 +125,10 @@ fn setup_cjk_font(ctx: &egui::Context) {
                 fonts.families.entry(fam).or_default().push("cjk".into());
             }
             ctx.set_fonts(fonts);
-            return;
+            return true;
         }
     }
+    false
 }
 
 /// 应用图标（与 kurisuPDF 同一设计语言：渐变圆角方块 + 白色粗体等宽字母）。
@@ -176,6 +178,10 @@ struct FrameCacheKey {
 struct FrameCache {
     key: FrameCacheKey,
     shapes: std::sync::Arc<Vec<egui::Shape>>,
+    /// 本帧填充数量触顶被截断（max_fills）。
+    fills_truncated: bool,
+    /// 本帧点数量触顶被截断（max_points）。
+    points_truncated: bool,
 }
 
 fn hash_layers(
@@ -417,6 +423,8 @@ struct CadviewApp {
     view_pdf_picking: bool,
     view_pdf_pick_start: Option<Pos2>,
     focus_search: bool,
+    /// 系统中文 TrueType 字体未找到（中文可能显示为方块）。
+    font_missing: bool,
 }
 
 impl CadviewApp {
@@ -426,6 +434,7 @@ impl CadviewApp {
         initial_file: Option<PathBuf>,
         instance_rx: Option<Receiver<String>>,
         ctx: egui::Context,
+        cjk_font_ok: bool,
     ) -> Self {
         let recent = rt.load_recent();
         let mut app = CadviewApp {
@@ -472,6 +481,7 @@ impl CadviewApp {
             view_pdf_picking: false,
             view_pdf_pick_start: None,
             focus_search: false,
+            font_missing: !cjk_font_ok,
         };
         if let Some(path) = initial_file {
             app.open_path(path, &ctx);
@@ -1706,7 +1716,14 @@ fn load_scene(path: &Path) -> Result<(Scene, flatten::FlatScene, Option<[f64; 4]
     let exe = cv_engine::locate_sidecar().ok_or_else(|| {
         "找不到侧车 gocad.exe（请放在主程序同目录，或设置环境变量 CADVIEW_GOCAD）".to_string()
     })?;
-    let tmp = std::env::temp_dir().join(format!("cadview-{}", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "cadview-{}-{nanos:x}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&tmp).map_err(|e| format!("创建临时目录失败：{e}"))?;
     let out = tmp.join("scene.ndjson");
     let _ = std::fs::remove_file(&out);
@@ -2309,9 +2326,14 @@ impl eframe::App for CadviewApp {
                         let (cur, total) = self.active().map_or((0, 0), |d| {
                             (d.search_current + 1, d.search_hits.len())
                         });
-                        ui.label(
+                        let resp = ui.label(
                             egui::RichText::new(format!("{cur}/{total}")).size(12.0),
                         );
+                        if total > 200 {
+                            resp.on_hover_text(format!(
+                                "每帧最多高亮视口内前 200 个命中（共 {total} 个）"
+                            ));
+                        }
                     }
                     vsep(ui);
 
@@ -2419,6 +2441,27 @@ impl eframe::App for CadviewApp {
                             ui.colored_label(ui.visuals().error_fg_color, err);
                         } else {
                             ui.label(egui::RichText::new(&doc.status).size(12.0));
+                        }
+                        if self.font_missing {
+                            ui.separator();
+                            ui.colored_label(
+                                egui::Color32::from_rgb(220, 160, 40),
+                                "未找到系统中文字体，中文可能显示异常",
+                            );
+                        }
+                        if let Some(c) = &doc.frame_cache {
+                            if c.fills_truncated || c.points_truncated {
+                                ui.separator();
+                                let what = match (c.fills_truncated, c.points_truncated) {
+                                    (true, true) => "填充/点",
+                                    (true, false) => "填充",
+                                    _ => "点",
+                                };
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(220, 160, 40),
+                                    format!("部分{what}显示已截断（放大查看细节）"),
+                                );
+                            }
                         }
                         if let Some(scene) = &doc.scene {
                             let tch = scene
@@ -3498,6 +3541,7 @@ impl eframe::App for CadviewApp {
                     .as_ref()
                     .map_or(false, |c| c.key == cache_key);
                 if !cache_hit {
+                    let mut points_truncated = false;
                     let mut shapes: Vec<egui::Shape> = Vec::new();
                     let scene_w =
                         (scene.meta.extmax[0] - scene.meta.extmin[0]).abs().max(1e-9);
@@ -3539,7 +3583,7 @@ impl eframe::App for CadviewApp {
                     };
 
                     // 实心填充（HATCH solid）：先画填充，再画线；只处理视口相交块
-                    draw_fills(
+                    let fills_truncated = draw_fills(
                         &mut shapes,
                         center,
                         &view,
@@ -3823,6 +3867,7 @@ impl eframe::App for CadviewApp {
                     let mut drawn_points = 0usize;
                     flat.point_bvh.for_each_in_until(vis_bbox, |idx| {
                         if drawn_points >= max_points {
+                            points_truncated = true;
                             return false;
                         }
                         let pt = &flat.points[idx];
@@ -3926,6 +3971,8 @@ impl eframe::App for CadviewApp {
                     doc.frame_cache = Some(FrameCache {
                         key: cache_key,
                         shapes: std::sync::Arc::new(cheapen_cached_shapes(&ctx, shapes)),
+                        fills_truncated,
+                        points_truncated,
                     });
                 }
                 if let Some(cache) = &doc.frame_cache {
@@ -4815,11 +4862,13 @@ fn draw_fills(
     dark: bool,
     visible: &dyn Fn(u16) -> bool,
     rgb_of: &dyn Fn(u16, Option<[u8; 3]>) -> [u8; 3],
-) {
+) -> bool {
     let _ = scene;
+    let mut truncated = false;
     let mut candidates: Vec<u32> = Vec::new();
     flat.fill_bvh.for_each_in_until(vis_bbox, |idx| {
         if candidates.len() >= max_fills * 4 {
+            truncated = true;
             return false;
         }
         let fill = &flat.fills[idx];
@@ -4829,6 +4878,7 @@ fn draw_fills(
         true
     });
     if candidates.len() > max_fills {
+        truncated = true;
         // 按屏幕面积优先保留大的填充
         candidates.select_nth_unstable_by(max_fills, |&a, &b| {
             let sa = (flat.fills[a as usize].bbox[2] - flat.fills[a as usize].bbox[0])
@@ -4856,6 +4906,7 @@ fn draw_fills(
             drawn += 1;
         }
     }
+    truncated
 }
 
 /// 单个实心填充三角化并写入形状列表。

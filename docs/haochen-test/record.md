@@ -232,6 +232,21 @@ CADVIEW_GOCAD='D:\liang.jiwei\Documents\kurisuCAD\gocad.exe' \
   `cd vendor-engine && go test ./...` 11 个包全过（含金标渲染）；`docs/haochen-test/check_HAOCHEN-TEST.py`
   通过；提交 `9556bbf b2eb92a f41fb57 14da0a7 074ec53 c0d1809` 已推送 `origin/main`。
 
+### P2 续（2026-12-26，U4/U6/M5/M2/M4）
+- U4 截断提示：`draw_fills` 返回截断标记；`FrameCache` 记录 `fills_truncated` /
+  `points_truncated`，状态栏黄色提示「部分填充/点显示已截断（放大查看细节）」。
+- U6 字体失败提示：`setup_cjk_font` 返回是否加载成功，失败时状态栏提示
+  「未找到系统中文字体，中文可能显示异常」。
+- M5 高亮上限文案：搜索计数 `cur/total` 在 `total > 200` 时悬停说明
+  「每帧最多高亮视口内前 200 个命中」。
+- M2 临时目录：场景临时目录名改为 `cadview-<pid>-<纳秒>`，避免可预测共享路径。
+- M4 打包门禁：`scripts/package.ps1` 增加体积断言（解压 ≤35 MB、zip ≤20 MB），
+  并把 cv-cli 临时放入包目录用包内 `gocad.exe` + `engine.json` 跑
+  `cv-cli verify arc_2004.dwg` 冒烟；实测通过（解压 11.59 MB、zip 5.21 MB，冒烟退出码 0）。
+- 验证：`cargo test --workspace` 全过无警告；Linux 交叉 `cargo check` 通过；
+  `scripts/package.ps1` 实测打包+冒烟通过。
+- 提交：`a5545f1 b03d1f0` 已推送（pushed `b03d1f0`）；P2 续改动见后续提交。
+
 ## 回滚
 
 本记录是新增测试留档，不影响程序数据；回滚命令如下（已在临时副本上实跑验证）：
