@@ -1,0 +1,77 @@
+# GitHub Actions workflow for KURISUcad CI: Windows + Linux
+# - Windows: build, test, Go build, package.ps1 (with smoke/size gates), check cv-cli verify
+# - Linux: cargo test/check/fmt
+
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-go@v5
+      with:
+        go-version: '1.27'
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.x'
+    - uses: actions-rs/toolchain@v1
+      with:
+        profile: minimal
+        toolchain: stable
+        override: true
+    - name: Build Go sidecar
+      run: |
+        cd vendor-engine
+        go build -trimpath -ldflags "-s -w" -o ../gocad.exe ./cmd/cadscene
+    - name: Build Rust main and cli
+      run: |
+        cargo build --release -p cv-app --bin cadview
+        cargo build --release -p cv-cli --bin cv-cli
+    - name: Run Rust tests (workspace)
+      run: cargo test --workspace --all-features
+    - name: Run Go unit tests
+      run: cd vendor-engine; go test ./internal/...
+    - name: Windows Package & Smoke test (PowerShell)
+      run: powershell -ExecutionPolicy Bypass -File scripts/package.ps1
+    - name: Check CLI verify & report
+      run: |
+        ./target/release/cv-cli.exe verify vendor-engine/testdata/arc_2004.dwg --timeout 60
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-go@v5
+      with:
+        go-version: '1.27'
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.x'
+    - uses: actions-rs/toolchain@v1
+      with:
+        profile: minimal
+        toolchain: stable
+        override: true
+    - name: Build (cargo check)
+      run: cargo check --workspace --all-features --target x86_64-unknown-linux-gnu
+    - name: Cargo test all
+      run: cargo test --workspace --all-features
+    - name: Cargo fmt
+      run: cargo fmt --all -- --check
+    - name: Cargo clippy (warn only)
+      run: cargo clippy --workspace --all-features --all-targets || true
+    - name: Python verifier (haochen-test)
+      run: |
+        python3 docs/haochen-test/check_HAOCHEN-TEST.py
+        python3 -m pip install pillow
+        python3 -c "from PIL import Image; print('Pillow ok')"
