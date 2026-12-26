@@ -245,7 +245,21 @@ CADVIEW_GOCAD='D:\liang.jiwei\Documents\kurisuCAD\gocad.exe' \
   `cv-cli verify arc_2004.dwg` 冒烟；实测通过（解压 11.59 MB、zip 5.21 MB，冒烟退出码 0）。
 - 验证：`cargo test --workspace` 全过无警告；Linux 交叉 `cargo check` 通过；
   `scripts/package.ps1` 实测打包+冒烟通过。
-- 提交：`a5545f1 b03d1f0` 已推送（pushed `b03d1f0`）；P2 续改动见后续提交。
+- 提交：`a5545f1 b03d1f0` 已推送（pushed `b03d1f0`）；P2 续改动见后续提交 `b04ed6d`。
+
+### P2 续 2（2026-12-26，H2 第二步强类型解析）
+- `cv-scene` 去掉 `serde_json::Value` 树：实体/行级解析改为强类型结构体
+  （`LineProbe` / `MetaLine` / `BlockdefLine` / `LayoutLine` / `RawEntity` / `RawDefLine`），
+  配合宽松字段类型（`LooseF64` / `LooseBool` / `LooseI64` / `LooseStr` / `OptU64` / `OptNum` /
+  `Arr2Field` / `ScaleRaw` / `ColorRaw` / `PtsRaw` / `NumVec` / `HandleRaw`）保持旧容错语义；
+  `parse_scene_reader` 改为 `BufReader::lines()` 逐行流式解析。
+- 保留语义：未知行/未知实体 kind 跳过、`skipped_*` 报错、arr2 三类错误文案、`scale` 共享键
+  （insert 数组 / hatch 数字）、clip/pts 过滤、颜色越界/负数、linetype 过滤、`h→height` 回退、
+  blockdef/layout 内实体出错跳过。
+- 测试：新增 `parses_typed_shared_scale_and_tolerance`（cv-scene 9/9）；`cargo test --workspace`
+  全过；`cv-cli verify` 57 个内置 testdata + K1 / t3 两个真实样本全部 `ok`
+  （K1 19528 实体/18444 文本，t3 42614 实体/61092 文本）；Linux 交叉 `cargo check` 通过；
+  `scripts/package.ps1` 重新打包+冒烟通过（11.63 MB / 5.22 MB）。
 
 ## 回滚
 
