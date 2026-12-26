@@ -221,7 +221,14 @@ CADVIEW_GOCAD='D:\liang.jiwei\Documents\kurisuCAD\gocad.exe' \
   `allow(dead_code)`，`cargo check -p cv-app --target x86_64-unknown-linux-gnu` 通过（E0433 消除）。
 - 文档：README 修正 crate 数（新增 cv-flatten 后为 9）、图案填充真实绘制说明、渲染后端措辞；
   `README.promo.md` 同步更新版本 v0.4.0、图案填充表述与 9 个 crate。
-- 验证：`cargo test --workspace` 全过（cv-flatten 16/16、cv-app 9/9、cv-render 14/14 等）；
+- P1 续（H2 第一步 / U1）：`cv-scene` 新增 `parse_scene_reader(Read)` 流式入口（与
+  `parse_scene` 共用 `parse_scene_values`），`load_scene` 去掉 `read_to_string` 整文件中间层改
+  `BufReader`；`FrameCache.shapes` 改 `Arc<Vec<Shape>>`，缓存构建时把 `Shape::Path` 预离散成
+  `Arc<Mesh>`（命中时 clone 只增引用计数，避免逐帧深拷贝 `Vec<Pos2>`），缓存 key 增加
+  `pixels_per_point`；`Shape::Text` 保持原样不预烘焙 UV。
+- 验证：`cargo test --workspace` 全过（18 个测试目标 ok，cv-scene 8/8、cv-app 17/17、
+  cv-flatten 16/16、cv-render 14/14 等）；`cargo check -p cv-app --target x86_64-unknown-linux-gnu`
+  通过；
   `cd vendor-engine && go test ./...` 11 个包全过（含金标渲染）；`docs/haochen-test/check_HAOCHEN-TEST.py`
   通过；提交 `9556bbf b2eb92a f41fb57 14da0a7 074ec53 c0d1809` 已推送 `origin/main`。
 
