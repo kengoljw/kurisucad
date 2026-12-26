@@ -241,24 +241,30 @@ pub fn polyline_points(closed: bool, pts: &[[f64; 2]], bulges: &[f64], radius_px
 /// 单实体局部（未经 INSERT 变换）几何 → 若干条世界坐标折线。
 /// 文本、点、块引用不在此函数返回折线（由绘制层单独处理）。
 pub fn entity_polylines(e: &Entity, view_scale: f64) -> Vec<Vec<[f64; 2]>> {
+    let mut out = Vec::new();
+    entity_polylines_into(e, view_scale, &mut out);
+    out
+}
+
+/// 同 [`entity_polylines`]，但写入调用方缓冲；`out` 里已有的外层 Vec 容量
+/// 被保留（逐条实体复用，省掉每实体一次外层 `Vec` 分配）。
+pub fn entity_polylines_into(e: &Entity, view_scale: f64, out: &mut Vec<Vec<[f64; 2]>>) {
+    out.clear();
     match &e.kind {
-        EntityKind::Line { p1, p2 } => vec![vec![*p1, *p2]],
+        EntityKind::Line { p1, p2 } => out.push(vec![*p1, *p2]),
         EntityKind::Polyline { closed, pts, bulges } => {
             let pts = polyline_points(*closed, pts, bulges, 0.0);
             if pts.len() >= 2 {
-                vec![pts]
-            } else {
-                vec![]
+                out.push(pts);
             }
         }
         EntityKind::Arc { center, r, a0, a1 } => {
             let rpx = r * view_scale;
-            let pts = arc_points(*center, *r, *a0, *a1, rpx);
-            vec![pts]
+            out.push(arc_points(*center, *r, *a0, *a1, rpx));
         }
         EntityKind::Circle { center, r } => {
             let rpx = r * view_scale;
-            vec![arc_points(*center, *r, 0.0, TAU, rpx)]
+            out.push(arc_points(*center, *r, 0.0, TAU, rpx));
         }
         EntityKind::Ellipse {
             center,
@@ -268,68 +274,89 @@ pub fn entity_polylines(e: &Entity, view_scale: f64) -> Vec<Vec<[f64; 2]>> {
             a1,
         } => {
             let r = (major[0] * major[0] + major[1] * major[1]).sqrt();
-            vec![ellipse_points(*center, *major, *ratio, *a0, *a1, r * view_scale)]
+            out.push(ellipse_points(*center, *major, *ratio, *a0, *a1, r * view_scale));
         }
         EntityKind::Spline { closed, pts } => {
             if pts.len() < 2 {
-                return vec![];
+                return;
             }
             let mut v = pts.clone();
             if *closed {
                 v.push(pts[0]);
             }
-            vec![v]
+            out.push(v);
         }
         EntityKind::Solid { pts } => {
             if pts.len() < 2 {
-                return vec![];
+                return;
             }
             let mut v = pts.clone();
             v.push(pts[0]);
-            vec![v]
+            out.push(v);
         }
-        EntityKind::Hatch { loops, .. } => loops
-            .iter()
-            .filter(|l| l.len() >= 2)
-            .cloned()
-            .collect(),
-        EntityKind::Point { .. }
-        | EntityKind::Text(_)
-        | EntityKind::MText { .. }
-        | EntityKind::Insert { .. }
-        | EntityKind::Viewport { .. } => vec![],
+        EntityKind::Hatch { loops, .. } => {
+            out.extend(loops.iter().filter(|l| l.len() >= 2).cloned());
+        }
+        EntityKind::Point { .. } | EntityKind::Text(_) | EntityKind::MText { .. } | EntityKind::Insert { .. }
+        | EntityKind::Viewport { .. } => {
+        }
     }
 }
 
 /// 固定分辨率的实体折线（加载时展平缓存用）：圆/椭圆整圈约 64 段，
 /// 之后每帧只做视口变换，不再重复离散化。
 pub fn entity_polylines_fixed(e: &Entity) -> Vec<Vec<[f64; 2]>> {
+    let mut out = Vec::new();
+    entity_polylines_fixed_into(e, &mut out);
+    out
+}
+
+/// 同 [`entity_polylines_fixed`]，写入调用方缓冲（外层 `Vec` 容量复用）。
+pub fn entity_polylines_fixed_into(e: &Entity, out: &mut Vec<Vec<[f64; 2]>>) {
     const R_PX: f64 = 103.7; // arc_segments 中整圈约 64 段
     match &e.kind {
         EntityKind::Polyline { closed, pts, bulges } => {
+            out.clear();
             let pts = polyline_points(*closed, pts, bulges, R_PX);
             if pts.len() >= 2 {
-                vec![pts]
-            } else {
-                vec![]
+                out.push(pts);
             }
         }
         EntityKind::Arc { center, r, a0, a1 } => {
-            vec![arc_points(*center, *r, *a0, *a1, R_PX)]
+            out.clear();
+            out.push(arc_points(*center, *r, *a0, *a1, R_PX));
         }
         EntityKind::Circle { center, r } => {
-            vec![arc_points(*center, *r, 0.0, TAU, R_PX)]
+            out.clear();
+            out.push(arc_points(*center, *r, 0.0, TAU, R_PX));
         }
         EntityKind::Ellipse { center, major, ratio, a0, a1 } => {
-            vec![ellipse_points(*center, *major, *ratio, *a0, *a1, R_PX)]
+            out.clear();
+            out.push(ellipse_points(*center, *major, *ratio, *a0, *a1, R_PX));
         }
-        _ => entity_polylines(e, R_PX),
+        _ => entity_polylines_into(e, R_PX, out),
     }
 }
 
 /// 把整条折线变换到世界坐标（INSERT 展开用）。
 pub fn transform_polyline(pts: &[[f64; 2]], xf: &Xform) -> Vec<[f64; 2]> {
-    pts.iter().map(|p| xf.apply(*p)).collect()
+    let mut out = Vec::with_capacity(pts.len());
+    transform_polyline_into(pts, xf, &mut out);
+    out
+}
+
+/// 同 [`transform_polyline`]，结果写入已有缓冲（复用容量，不新分配）。
+pub fn transform_polyline_into(pts: &[[f64; 2]], xf: &Xform, out: &mut Vec<[f64; 2]>) {
+    out.clear();
+    out.extend(pts.iter().map(|p| xf.apply(*p)));
+}
+
+/// 原地变换：把点阵列就地换成世界坐标（逐点调用 `Xform::apply`，数值与
+/// [`transform_polyline`] 完全一致，代价是省一次分配与拷贝）。
+pub fn transform_polyline_in_place(pts: &mut [[f64; 2]], xf: &Xform) {
+    for p in pts.iter_mut() {
+        *p = xf.apply(*p);
+    }
 }
 
 /// 线宽（1/100 mm）→ 屏幕像素档位：默认/细线 1px，中等（0.35–0.60 mm）2px，粗线 3px。
@@ -346,55 +373,92 @@ pub fn lineweight_px(lw_hundredths_mm: f32) -> f32 {
 /// 按线型名返回标准虚线 pattern（acadiso，单位 mm：正=实线，负=空白）。
 /// CONTINUOUS / 空名返回 None（实线）；未识别的自定义线型按 DASHED 处理。
 pub fn linetype_pattern(name: &str) -> Option<Vec<f32>> {
-    let up = name.trim().to_ascii_uppercase();
-    if up.is_empty() || up == "BYLAYER" || up == "BYBLOCK" {
+    linetype_pattern_static(name).map(|p| p.to_vec())
+}
+
+/// 同 [`linetype_pattern`]，但返回静态表切片，不分配内存。
+/// 逐帧绘制路径对每条折线都要查一次线型，这里不改动匹配规则：
+/// 只把「大写化 + 分配 Vec」换成无分配的 ASCII 大小写无关比较。
+pub fn linetype_pattern_static(name: &str) -> Option<&'static [f32]> {
+    let trimmed = name.trim().as_bytes();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if eq_ascii_ci(trimmed, b"BYLAYER") || eq_ascii_ci(trimmed, b"BYBLOCK") {
         return None;
     }
     // 去掉尾部的比例数字（如 DASHED2 / HIDDEN2）后再匹配。
-    let base = up.trim_end_matches(|c: char| c.is_ascii_digit());
-    if base == "CONTINUOUS" || base == "CONTINOUS" || base == "SOLID" {
+    let mut end = trimmed.len();
+    while end > 0 && trimmed[end - 1].is_ascii_digit() {
+        end -= 1;
+    }
+    let base = &trimmed[..end];
+    if eq_ascii_ci(base, b"CONTINUOUS") || eq_ascii_ci(base, b"CONTINOUS") || eq_ascii_ci(base, b"SOLID")
+    {
         return None;
     }
-    let pat: &[f32] = match base {
-        "HIDDEN" => &[6.35, -3.175],
-        "CENTER" => &[50.8, -12.7, 12.7, -12.7],
-        "DASHDOT" => &[12.7, -6.35, 0.0, -6.35],
-        "DOT" => &[0.0, -6.35],
-        "PHANTOM" => &[63.5, -12.7, 12.7, -12.7, 12.7, -12.7],
-        "DIVIDE" => &[12.7, -6.35, 0.0, -6.35, 0.0, -6.35],
-        "BORDER" => &[12.7, -6.35, 12.7, -6.35],
-        "DASHED" => &[12.7, -6.35],
-        _ => {
-            // 未知自定义线型：显式实线名（含 CONTINUOUS/SOLID）按实线，其余按虚线兜底。
-            if up.contains("CONTINUOUS") || up.contains("CONTINOUS") || up.contains("SOLID") {
-                return None;
-            }
-            &[12.7, -6.35]
+    let pat: &'static [f32] = if eq_ascii_ci(base, b"HIDDEN") {
+        &[6.35, -3.175]
+    } else if eq_ascii_ci(base, b"CENTER") {
+        &[50.8, -12.7, 12.7, -12.7]
+    } else if eq_ascii_ci(base, b"DASHDOT") {
+        &[12.7, -6.35, 0.0, -6.35]
+    } else if eq_ascii_ci(base, b"DOT") {
+        &[0.0, -6.35]
+    } else if eq_ascii_ci(base, b"PHANTOM") {
+        &[63.5, -12.7, 12.7, -12.7, 12.7, -12.7]
+    } else if eq_ascii_ci(base, b"DIVIDE") {
+        &[12.7, -6.35, 0.0, -6.35, 0.0, -6.35]
+    } else if eq_ascii_ci(base, b"BORDER") {
+        &[12.7, -6.35, 12.7, -6.35]
+    } else if eq_ascii_ci(base, b"DASHED") {
+        &[12.7, -6.35]
+    } else {
+        // 未知自定义线型：显式实线名（含 CONTINUOUS/SOLID）按实线，其余按虚线兜底。
+        if contains_ascii_ci(trimmed, b"CONTINUOUS")
+            || contains_ascii_ci(trimmed, b"CONTINOUS")
+            || contains_ascii_ci(trimmed, b"SOLID")
+        {
+            return None;
         }
+        &[12.7, -6.35]
     };
-    Some(pat.to_vec())
+    Some(pat)
+}
+
+fn eq_ascii_ci(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
+}
+
+fn contains_ascii_ci(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len().max(1))
+        .any(|w| w.len() == needle.len() && eq_ascii_ci(w, needle))
 }
 
 /// 把世界单位（mm）的 pattern 换算为屏幕像素：随缩放缩放，并做可见性钳制——
 /// 周期小于 6px 时整体放大到 6px（否则远看会糊成灰线/实线），单段上限 80px。
 pub fn dash_px(pattern: &[f32], scale: f64) -> Vec<f32> {
+    let mut px: Vec<f32> = Vec::with_capacity(pattern.len());
+    dash_px_into(pattern, scale, &mut px);
+    px
+}
+
+/// 同 [`dash_px`]，结果写入已有缓冲（逐帧绘制时复用同一条缓冲，不新分配）。
+pub fn dash_px_into(pattern: &[f32], scale: f64, px: &mut Vec<f32>) {
+    px.clear();
     let s = scale.max(0.0) as f32;
-    let mut px: Vec<f32> = pattern
-        .iter()
-        .map(|v| {
-            let a = v.abs() * s;
-            let signed = if *v < 0.0 { -a } else { a };
-            signed.clamp(-80.0, 80.0)
-        })
-        .collect();
+    for v in pattern {
+        let a = v.abs() * s;
+        let signed = if *v < 0.0 { -a } else { a };
+        px.push(signed.clamp(-80.0, 80.0));
+    }
     let period: f32 = px.iter().map(|v| v.abs()).sum();
     if period > 1e-6 && period < 6.0 {
         let k = 6.0 / period;
-        for v in &mut px {
+        for v in px.iter_mut() {
             *v = (*v * k).clamp(-80.0, 80.0);
         }
     }
-    px
 }
 
 #[cfg(test)]
@@ -495,6 +559,130 @@ mod tests {
         assert!(linetype_pattern("DASHED").is_some());
         assert!(linetype_pattern("HIDDEN").is_some());
         assert!(linetype_pattern("自定义线型").is_some());
+    }
+
+    /// 无分配版线型查表必须与旧版（大写化 + 分配 Vec）逐项等价。
+    #[test]
+    fn static_linetype_matches_allocating_version() {
+        let names = [
+            "",
+            " ",
+            "CONTINUOUS",
+            "continuous",
+            " Continuous ",
+            "CONTINOUS",
+            "SOLID",
+            "BYLAYER",
+            "bylayer",
+            "BYBLOCK",
+            "DASHED",
+            "DASHED2",
+            "dashed10",
+            "HIDDEN",
+            "Hidden2",
+            "CENTER",
+            "CENTER2",
+            "DASHDOT",
+            "DOT",
+            "PHANTOM",
+            "DIVIDE",
+            "BORDER",
+            "MY-CONTINUOUS-LINE",
+            "my-solid",
+            "自定义线型",
+            "ANSI31",
+            "123",
+        ];
+        for n in names {
+            assert_eq!(
+                linetype_pattern(n),
+                linetype_pattern_static(n).map(|p| p.to_vec()),
+                "name={n:?}"
+            );
+        }
+    }
+
+    /// 复用缓冲版 dash_px 必须与分配版位级一致（含缩放极小/极大的钳制分支）。
+    #[test]
+    fn dash_px_into_matches_allocating_version() {
+        let pat = linetype_pattern_static("DASHED").unwrap();
+        let mut buf: Vec<f32> = Vec::new();
+        for scale in [0.0, 1e-6, 0.001, 0.05, 0.3, 0.7, 1.0, 2.5, 100.0, 1e6] {
+            dash_px_into(pat, scale, &mut buf);
+            let a = dash_px(pat, scale);
+            assert_eq!(a.len(), buf.len());
+            for (x, y) in a.iter().zip(buf.iter()) {
+                assert_eq!(x.to_bits(), y.to_bits(), "scale={scale}");
+            }
+        }
+    }
+
+    /// 原地变换与分配版位级一致。
+    #[test]
+    fn transform_in_place_matches_allocating_version() {
+        let xf = Xform::from_insert([12.5, -7.25], [1.7, 0.6], 0.42);
+        let pts = vec![[0.0, 0.0], [3.5, -2.25], [100.0, 42.0]];
+        let expect = transform_polyline(&pts, &xf);
+        let mut got = pts.clone();
+        transform_polyline_in_place(&mut got, &xf);
+        for (a, b) in expect.iter().zip(got.iter()) {
+            assert_eq!(a[0].to_bits(), b[0].to_bits());
+            assert_eq!(a[1].to_bits(), b[1].to_bits());
+        }
+        let mut into = Vec::with_capacity(16);
+        transform_polyline_into(&pts, &xf, &mut into);
+        assert_eq!(into, expect);
+    }
+
+    /// `_into` 变体复用缓冲后，同一实体重复展开必须得到同样结果（残留数据不得串味）。
+    #[test]
+    fn entity_polylines_into_reuses_buffer_without_leaking() {
+        let ents = vec![
+            Entity {
+                handle: 1,
+                layer: 0,
+                color: None,
+                linetype: None,
+                lineweight: None,
+                kind: EntityKind::Line { p1: [0.0, 0.0], p2: [1.0, 1.0] },
+            },
+            Entity {
+                handle: 2,
+                layer: 0,
+                color: None,
+                linetype: None,
+                lineweight: None,
+                kind: EntityKind::Circle { center: [5.0, 5.0], r: 2.0 },
+            },
+            Entity {
+                handle: 3,
+                layer: 0,
+                color: None,
+                linetype: None,
+                lineweight: None,
+                kind: EntityKind::Point { at: [1.0, 2.0] },
+            },
+            Entity {
+                handle: 4,
+                layer: 0,
+                color: None,
+                linetype: None,
+                lineweight: None,
+                kind: EntityKind::Polyline {
+                    closed: true,
+                    pts: vec![[0.0, 0.0], [4.0, 0.0], [4.0, 3.0]],
+                    bulges: vec![0.0, 0.0, 0.0],
+                },
+            },
+        ];
+        let mut buf: Vec<Vec<[f64; 2]>> = Vec::new();
+        let mut fixed_buf: Vec<Vec<[f64; 2]>> = Vec::new();
+        for e in &ents {
+            entity_polylines_into(e, 1.0, &mut buf);
+            assert_eq!(buf, entity_polylines(e, 1.0), "handle {}", e.handle);
+            entity_polylines_fixed_into(e, &mut fixed_buf);
+            assert_eq!(fixed_buf, entity_polylines_fixed(e), "handle {}", e.handle);
+        }
     }
 
     #[test]

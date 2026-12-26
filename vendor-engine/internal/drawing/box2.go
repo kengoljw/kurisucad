@@ -217,3 +217,58 @@ func mtextBlockHeightEstimate(tx *GlyphTextInfo) float64 {
 	}
 	return float64(lines-1)*f*h + h
 }
+
+// QuantileAt 返回 xs 中第 int(float64(len(xs)-1)*q) 小的元素（0-indexed，q ∈ [0,1]）。
+// 数值与「sort.Float64s(xs) 后按该下标取值」一致，但对非 NaN 输入用快速选择 O(n)，
+// 避免整列排序。输入含 NaN 时退化为全量排序，保持与 sort.Float64s 相同的
+// NaN 置尾语义（NaN 视为最大）。
+func QuantileAt(xs []float64, q float64) float64 {
+	n := len(xs)
+	if n == 0 {
+		return 0
+	}
+	if n == 1 {
+		return xs[0]
+	}
+	k := int(float64(n-1) * q)
+	if k < 0 {
+		k = 0
+	}
+	if k >= n {
+		k = n - 1
+	}
+	for _, v := range xs {
+		if math.IsNaN(v) {
+			s := append([]float64(nil), xs...)
+			sort.Float64s(s)
+			return s[k]
+		}
+	}
+	a := append([]float64(nil), xs...)
+	lo, hi := 0, n-1
+	for lo < hi {
+		pivot := a[(lo+hi)/2]
+		i, j := lo, hi
+		for i <= j {
+			for a[i] < pivot {
+				i++
+			}
+			for a[j] > pivot {
+				j--
+			}
+			if i <= j {
+				a[i], a[j] = a[j], a[i]
+				i++
+				j--
+			}
+		}
+		if k <= j {
+			hi = j
+		} else if k >= i {
+			lo = i
+		} else {
+			break
+		}
+	}
+	return a[k]
+}

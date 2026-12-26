@@ -524,6 +524,7 @@ impl LazyGeometry {
         }
         let mut prims = CachedPrims::default();
         let mut guard = Vec::new();
+        let mut scratch = Scratch::default();
         let ctx = LayerCtx {
             layer: key.layer,
             color: LayerCtx::decode_color(key.color),
@@ -536,6 +537,7 @@ impl LazyGeometry {
             key.part == 1,
             0,
             &mut guard,
+            &mut scratch,
             &mut prims,
             ctx,
         );
@@ -694,22 +696,62 @@ fn collect_block_visible(
     guard.pop();
 }
 
-fn emit_direct_geometry(
-    e: &Entity,
-    xf: Xform,
-    out: &mut CachedPrims,
-    ctx: LayerCtx,
-) {
+/// 图元落点：直通展平（带硬上限）与块几何缓存（无上限）共用同一套展开逻辑。
+/// 旧实现是两份拷贝，且上限判定只在直通那份里；收口成一份后各路径的上限语义
+/// 由 `PrimSink` 实现显式承担，行为与旧实现逐条一致。
+trait PrimSink {
+    fn push_point(&mut self, p: FlatPoint);
+    fn push_fill(&mut self, f: FlatFill);
+    /// 追加折线；返回 false 表示已达图元上限（此时 `limited` 已置真）。
+    fn push_polyline(&mut self, pl: FlatPolyline) -> bool;
+}
+
+impl PrimSink for CachedPrims {
+    fn push_point(&mut self, p: FlatPoint) {
+        self.points.push(p);
+    }
+    fn push_fill(&mut self, f: FlatFill) {
+        self.fills.push(f);
+    }
+    fn push_polyline(&mut self, pl: FlatPolyline) -> bool {
+        self.polylines.push(pl);
+        true
+    }
+}
+
+impl PrimSink for FlatScene {
+    fn push_point(&mut self, p: FlatPoint) {
+        self.points.push(p);
+    }
+    fn push_fill(&mut self, f: FlatFill) {
+        self.fills.push(f);
+    }
+    fn push_polyline(&mut self, pl: FlatPolyline) -> bool {
+        if self.polylines.len() >= MAX_FLAT_POLYLINES {
+            self.limited = true;
+            return false;
+        }
+        self.polylines.push(pl);
+        true
+    }
+}
+
+/// 逐条实体复用外层 `Vec`，避免每条折线都新建一个外层 `Vec`。
+#[derive(Default)]
+struct Scratch {
+    polys: Vec<Vec<[f64; 2]>>,
+}
+
+/// 单实体的几何（点/填充/折线）展开到世界坐标。文字与块引用由调用方处理。
+fn emit_geometry<S: PrimSink>(e: &Entity, xf: Xform, ctx: LayerCtx, scratch: &mut Scratch, sink: &mut S) {
     match &e.kind {
         EntityKind::Text(_) | EntityKind::MText { .. } | EntityKind::Insert { .. } => {}
-        EntityKind::Point { at } => {
-            out.points.push(FlatPoint {
-                handle: e.handle,
-                layer: ctx.layer,
-                color: ctx.color,
-                at: xf.apply(*at),
-            });
-        }
+        EntityKind::Point { at } => sink.push_point(FlatPoint {
+            handle: e.handle,
+            layer: ctx.layer,
+            color: ctx.color,
+            at: xf.apply(*at),
+        }),
         EntityKind::Viewport { .. } => {}
         EntityKind::Hatch {
             solid,
@@ -743,7 +785,7 @@ fn emit_direct_geometry(
                     }
                 }
                 if bbox[0].is_finite() {
-                    out.fills.push(FlatFill {
+                    sink.push_fill(FlatFill {
                         handle: e.handle,
                         layer: ctx.layer,
                         color: ctx.color,
@@ -758,7 +800,7 @@ fn emit_direct_geometry(
                 for (a, b) in local_segs {
                     let a = xf.apply(a);
                     let b = xf.apply(b);
-                    out.polylines.push(FlatPolyline {
+                    if !sink.push_polyline(FlatPolyline {
                         handle: e.handle,
                         layer: ctx.layer,
                         color: ctx.color,
@@ -771,40 +813,44 @@ fn emit_direct_geometry(
                             a[1].max(b[1]),
                         ],
                         pts: vec![a, b],
-                    });
+                    }) {
+                        break;
+                    }
                 }
             }
         }
         _ => {
-            for poly in cv_render::entity_polylines_fixed(e) {
+            let mut polys = std::mem::take(&mut scratch.polys);
+            cv_render::entity_polylines_fixed_into(e, &mut polys);
+            for mut poly in polys.drain(..) {
                 if poly.len() < 2 {
                     continue;
                 }
-                let world = cv_render::transform_polyline(&poly, &xf);
-                if world.len() >= 2 {
-                    let mut bbox = [
-                        f64::INFINITY,
-                        f64::INFINITY,
-                        f64::NEG_INFINITY,
-                        f64::NEG_INFINITY,
-                    ];
-                    for p in &world {
-                        bbox[0] = bbox[0].min(p[0]);
-                        bbox[1] = bbox[1].min(p[1]);
-                        bbox[2] = bbox[2].max(p[0]);
-                        bbox[3] = bbox[3].max(p[1]);
-                    }
-                    out.polylines.push(FlatPolyline {
-                        handle: e.handle,
-                        layer: ctx.layer,
-                        color: ctx.color,
-                        linetype: e.linetype.clone(),
-                        lineweight: e.lineweight,
-                        bbox,
-                        pts: world,
-                    });
+                // 就地变换：数值与 transform_polyline 逐点一致，省一次分配+拷贝。
+                cv_render::transform_polyline_in_place(&mut poly, &xf);
+                let mut bbox = [
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                ];
+                for p in &poly {
+                    bbox[0] = bbox[0].min(p[0]);
+                    bbox[1] = bbox[1].min(p[1]);
+                    bbox[2] = bbox[2].max(p[0]);
+                    bbox[3] = bbox[3].max(p[1]);
                 }
+                sink.push_polyline(FlatPolyline {
+                    handle: e.handle,
+                    layer: ctx.layer,
+                    color: ctx.color,
+                    linetype: e.linetype.clone(),
+                    lineweight: e.lineweight,
+                    bbox,
+                    pts: poly,
+                });
             }
+            scratch.polys = polys;
         }
     }
 }
@@ -816,6 +862,7 @@ fn expand_block_geometry(
     direct_only: bool,
     depth: usize,
     guard: &mut Vec<u64>,
+    scratch: &mut Scratch,
     out: &mut CachedPrims,
     ctx: LayerCtx,
 ) {
@@ -847,6 +894,7 @@ fn expand_block_geometry(
                             false,
                             depth + 1,
                             guard,
+                            scratch,
                             out,
                             child_ctx,
                         );
@@ -855,7 +903,7 @@ fn expand_block_geometry(
             }
             _ => {
                 let ec = resolve_ctx(ctx, e);
-                emit_direct_geometry(e, xf, out, ec);
+                emit_geometry(e, xf, ec, scratch, out);
             }
         }
     }
@@ -1081,6 +1129,7 @@ fn flatten_roots_with_threshold(
     let mut out = FlatScene::default();
     let mut guard: Vec<u64> = Vec::new();
     let mut dedup = TextDeduper::default();
+    let mut scratch = Scratch::default();
     // 根列表里完全重合的无属性块引用只展开一次。
     let mut seen_root: HashSet<InsertKey> = HashSet::new();
     for e in roots {
@@ -1097,6 +1146,7 @@ fn flatten_roots_with_threshold(
             0,
             &mut guard,
             &mut dedup,
+            &mut scratch,
             &mut out,
             LayerCtx::TOP,
         );
@@ -1162,6 +1212,7 @@ fn flatten_lazy(
     let mut out = FlatScene::default();
     let mut guard: Vec<u64> = Vec::new();
     let mut dedup = TextDeduper::default();
+    let mut scratch = Scratch::default();
     let mut seen_root: HashSet<InsertKey> = HashSet::new();
     for e in roots {
         if let Some(key) = insert_key(e) {
@@ -1196,6 +1247,7 @@ fn flatten_lazy(
                     0,
                     &mut guard,
                     &mut dedup,
+                    &mut scratch,
                     &mut out,
                     LayerCtx::TOP,
                 );
@@ -1362,6 +1414,38 @@ fn morton2d(x: u32, y: u32) -> u64 {
     part1by1(x as u64) | (part1by1(y as u64) << 1)
 }
 
+/// 按下标伴随数组做稳定 LSD 基数排序：`order` 按 `keys` 升序重排，
+/// 相等键保持原相对次序（与稳定比较排序结果一致）。4 趟 × 8 位覆盖 u32。
+fn stable_radix_sort_pair(order: &mut Vec<u32>, keys: &mut Vec<u32>) {
+    let n = order.len();
+    if n < 2 {
+        return;
+    }
+    let mut tmp_order: Vec<u32> = vec![0; n];
+    let mut tmp_keys: Vec<u32> = vec![0; n];
+    for shift in [0u32, 8, 16, 24] {
+        let mut count = [0usize; 256];
+        for k in keys.iter() {
+            count[((k >> shift) & 0xFF) as usize] += 1;
+        }
+        let mut sum = 0usize;
+        for c in count.iter_mut() {
+            let v = *c;
+            *c = sum;
+            sum += v;
+        }
+        for i in 0..n {
+            let bucket = ((keys[i] >> shift) & 0xFF) as usize;
+            let pos = count[bucket];
+            count[bucket] = pos + 1;
+            tmp_order[pos] = order[i];
+            tmp_keys[pos] = keys[i];
+        }
+        std::mem::swap(order, &mut tmp_order);
+        std::mem::swap(keys, &mut tmp_keys);
+    }
+}
+
 impl Bvh {
     const LEAF_SIZE: usize = 64;
 
@@ -1392,14 +1476,20 @@ impl Bvh {
         }
         let span = (maxx - minx).max(maxy - miny).max(1e-9);
         let mut order: Vec<u32> = (0..n as u32).collect();
-        order.sort_by_cached_key(|&id| {
-            let b = bbox_of(id as usize);
+        // Morton 键一次算好（morton2d 的 16 位交织结果正好落在 u32 内），
+        // 再用稳定的 LSD 基数排序：稳定排序对相等键保持原下标的相对次序，
+        // 因此排序结果与 `sort_by_cached_key` 逐项一致，但复杂度从 O(n log n)
+        // 降到 O(n)（4 趟计数排序），大图建索引时间降一个量级。
+        let mut keys: Vec<u32> = Vec::with_capacity(n);
+        for id in &order {
+            let b = bbox_of(*id as usize);
             let cx = (b[0] + b[2]) * 0.5;
             let cy = (b[1] + b[3]) * 0.5;
             let qx = (((cx - minx) / span).clamp(0.0, 1.0) * 65535.0) as u32;
             let qy = (((cy - miny) / span).clamp(0.0, 1.0) * 65535.0) as u32;
-            morton2d(qx, qy)
-        });
+            keys.push(morton2d(qx, qy) as u32);
+        }
+        stable_radix_sort_pair(&mut order, &mut keys);
         let mut nodes: Vec<BvhNode> = Vec::with_capacity((n / Self::LEAF_SIZE + 1) * 2);
         let mut level: Vec<u32> = Vec::with_capacity(n / Self::LEAF_SIZE + 1);
         let mut start = 0usize;
@@ -1510,8 +1600,21 @@ impl Bvh {
         let Some(root) = self.root else {
             return;
         };
-        let mut stack = vec![root];
-        while let Some(idx) = stack.pop() {
+        // 树由叶子两两合并自底向上建，深度 <= log2(n)；定长栈免掉每次查询的
+        // 堆分配，极端深度才退到溢出栈（顺序仍是严格的 LIFO，与旧实现一致）。
+        let mut stack = [0u32; 64];
+        let mut sp = 1usize;
+        stack[0] = root;
+        let mut spill: Vec<u32> = Vec::new();
+        loop {
+            let idx = if let Some(v) = spill.pop() {
+                v
+            } else if sp > 0 {
+                sp -= 1;
+                stack[sp]
+            } else {
+                break;
+            };
             let node = &self.nodes[idx as usize];
             let b = node.bbox();
             if b[2] < query[0] || b[0] > query[2] || b[3] < query[1] || b[1] > query[3] {
@@ -1530,8 +1633,15 @@ impl Bvh {
                     }
                 }
                 BvhNode::Inner { left, right, .. } => {
-                    stack.push(*right);
-                    stack.push(*left);
+                    // 先压右再压左：弹栈时左子树先遍历（与旧 `push(right); push(left)` 同序）。
+                    for v in [*right, *left] {
+                        if sp < stack.len() {
+                            stack[sp] = v;
+                            sp += 1;
+                        } else {
+                            spill.push(v);
+                        }
+                    }
                 }
             }
         }
@@ -1541,35 +1651,139 @@ impl Bvh {
 /// 文字标签去重：文本内容相同、位置在 0.8×字高内（且字号同量级）的标签
 /// 视为同一条标注的重复实例，只保留一份（字号更大的优先）。
 /// 在展平过程中直接去重，避免先把百万级重复文字全部保存在内存里。
-#[derive(Default)]
 struct TextDeduper {
-    grid: HashMap<(u64, i64, i64), Vec<usize>>,
+    /// 槽表：0 = 空，否则 = `buckets` 下标 + 1。
+    slots: Vec<u32>,
+    buckets: Vec<DedupBucket>,
+    /// 同桶下一个文字下标 + 1（0 = 链尾），与 `out.texts` 等长。
+    next: Vec<u32>,
+    /// 占用位图（Bloom 预筛，只增不删）：每条文字要查 9 个邻居格，其中绝大多数
+    /// 从未插入过；先用 128KB 位图做两次探测，位为 0 即确定不存在，省掉对
+    /// 槽表的随机访问（那才是主要开销）。位为 1 仍走完整查找，不改变结果。
+    bloom: Vec<u64>,
+}
+
+struct DedupBucket {
+    key: (u64, i64, i64),
+    head: u32,
+    tail: u32,
+}
+
+impl Default for TextDeduper {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            buckets: Vec::new(),
+            next: Vec::new(),
+            bloom: Vec::new(),
+        }
+    }
 }
 
 impl TextDeduper {
     const CELL: f64 = 128.0;
 
-    /// 裁剪删除若干文字后重建去重索引，避免残留旧下标越界。
-    fn rebuild(&mut self, out: &[FlatText]) {
-        self.grid.clear();
-        for (idx, ft) in out.iter().enumerate() {
-            let h = ft.text.height.abs();
-            if !h.is_finite() || h <= 0.0 {
-                continue;
-            }
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            ft.text.text.hash(&mut hasher);
-            let hash = hasher.finish();
-            let gx = (ft.text.at[0] / Self::CELL).floor() as i64;
-            let gy = (ft.text.at[1] / Self::CELL).floor() as i64;
-            self.grid.entry((hash, gx, gy)).or_default().push(idx);
+    fn slot_hash(key: &(u64, i64, i64)) -> u64 {
+        let mut h = key.0;
+        h ^= (key.1 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h = h.rotate_left(29);
+        h ^= (key.2 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^ (h >> 33)
+    }
+
+    const BLOOM_BITS: usize = 1 << 20;
+
+    fn bloom_bits(key: &(u64, i64, i64)) -> (usize, usize) {
+        let h = Self::slot_hash(key);
+        let a = (h as usize) & (Self::BLOOM_BITS - 1);
+        let b = ((h >> 32) as usize ^ (h as usize >> 11)) & (Self::BLOOM_BITS - 1);
+        (a, b)
+    }
+
+    fn bloom_insert(&mut self, key: &(u64, i64, i64)) {
+        if self.bloom.is_empty() {
+            self.bloom = vec![0u64; Self::BLOOM_BITS / 64];
         }
+        let (a, b) = Self::bloom_bits(key);
+        self.bloom[a / 64] |= 1u64 << (a % 64);
+        self.bloom[b / 64] |= 1u64 << (b % 64);
+    }
+
+    #[inline]
+    fn bloom_may_contain(&self, key: &(u64, i64, i64)) -> bool {
+        if self.bloom.is_empty() {
+            return false;
+        }
+        let (a, b) = Self::bloom_bits(key);
+        (self.bloom[a / 64] >> (a % 64)) & 1 != 0 && (self.bloom[b / 64] >> (b % 64)) & 1 != 0
+    }
+
+    /// 按 key 查桶下标。
+    fn find_bucket(&self, key: &(u64, i64, i64)) -> Option<usize> {
+        if self.slots.is_empty() || !self.bloom_may_contain(key) {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut i = (Self::slot_hash(key) as usize) & mask;
+        loop {
+            let s = self.slots[i];
+            if s == 0 {
+                return None;
+            }
+            let bi = (s - 1) as usize;
+            if self.buckets[bi].key == *key {
+                return Some(bi);
+            }
+            i = (i + 1) & mask;
+        }
+    }
+
+    fn grow_if_needed(&mut self) {
+        // 负载因子 0.6，容量取 2 的幂便于掩码取模。
+        if !self.slots.is_empty() && self.buckets.len() * 10 < self.slots.len() * 6 {
+            return;
+        }
+        let cap = (self.buckets.len() + 1).next_power_of_two().max(16) * 2;
+        let mask = cap - 1;
+        let mut slots = vec![0u32; cap];
+        for (bi, b) in self.buckets.iter().enumerate() {
+            let mut i = (Self::slot_hash(&b.key) as usize) & mask;
+            while slots[i] != 0 {
+                i = (i + 1) & mask;
+            }
+            slots[i] = (bi + 1) as u32;
+        }
+        self.slots = slots;
+    }
+
+    fn bucket_mut(&mut self, key: (u64, i64, i64)) -> usize {
+        if let Some(bi) = self.find_bucket(&key) {
+            return bi;
+        }
+        self.grow_if_needed();
+        let mask = self.slots.len() - 1;
+        let mut i = (Self::slot_hash(&key) as usize) & mask;
+        while self.slots[i] != 0 {
+            i = (i + 1) & mask;
+        }
+        let bi = self.buckets.len();
+        self.buckets.push(DedupBucket {
+            key,
+            head: 0,
+            tail: 0,
+        });
+        self.slots[i] = (bi + 1) as u32;
+        self.bloom_insert(&key);
+        bi
     }
 
     fn push(&mut self, out: &mut Vec<FlatText>, ft: FlatText) {
         let h = ft.text.height.abs();
         if !h.is_finite() || h <= 0.0 {
             out.push(ft);
+            self.next.push(0);
             return;
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -1582,16 +1796,20 @@ impl TextDeduper {
         let mut dup_idx: Option<usize> = None;
         'search: for dx in -rc..=rc {
             for dy in -rc..=rc {
-                let Some(bucket) = self.grid.get(&(hash, gx + dx, gy + dy)) else {
+                let Some(bi) = self.find_bucket(&(hash, gx + dx, gy + dy)) else {
                     continue;
                 };
-                for &ki in bucket {
+                let mut cur = self.buckets[bi].head;
+                while cur != 0 {
+                    let ki = (cur - 1) as usize;
                     let kt = &out[ki].text;
                     if kt.text != ft.text.text {
+                        cur = self.next[ki];
                         continue;
                     }
                     let kh = kt.height.abs();
                     if kh <= 0.0 || h < kh * 0.5 || kh < h * 0.5 {
+                        cur = self.next[ki];
                         continue;
                     }
                     let ax = kt.at[0] - ft.text.at[0];
@@ -1600,6 +1818,7 @@ impl TextDeduper {
                         dup_idx = Some(ki);
                         break 'search;
                     }
+                    cur = self.next[ki];
                 }
             }
         }
@@ -1612,7 +1831,46 @@ impl TextDeduper {
         }
         let idx = out.len();
         out.push(ft);
-        self.grid.entry((hash, gx, gy)).or_default().push(idx);
+        self.next.push(0);
+        let bi = self.bucket_mut((hash, gx, gy));
+        let b = &mut self.buckets[bi];
+        if b.head == 0 {
+            b.head = (idx + 1) as u32;
+        } else {
+            let t = (b.tail - 1) as usize;
+            self.next[t] = (idx + 1) as u32;
+        }
+        self.buckets[bi].tail = (idx + 1) as u32;
+    }
+
+    /// 裁剪删除若干文字后重建去重索引，避免残留旧下标越界。
+    fn rebuild(&mut self, out: &[FlatText]) {
+        self.slots.clear();
+        self.buckets.clear();
+        self.bloom.clear();
+        self.next.clear();
+        for (idx, ft) in out.iter().enumerate() {
+            let h = ft.text.height.abs();
+            if !h.is_finite() || h <= 0.0 {
+                self.next.push(0);
+                continue;
+            }
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            ft.text.text.hash(&mut hasher);
+            let hash = hasher.finish();
+            let gx = (ft.text.at[0] / Self::CELL).floor() as i64;
+            let gy = (ft.text.at[1] / Self::CELL).floor() as i64;
+            self.next.push(0);
+            let bi = self.bucket_mut((hash, gx, gy));
+            let b = &mut self.buckets[bi];
+            if b.head == 0 {
+                b.head = (idx + 1) as u32;
+            } else {
+                let t = (b.tail - 1) as usize;
+                self.next[t] = (idx + 1) as u32;
+            }
+            self.buckets[bi].tail = (idx + 1) as u32;
+        }
     }
 }
 
@@ -1659,6 +1917,7 @@ fn flatten_entity(
     depth: usize,
     guard: &mut Vec<u64>,
     dedup: &mut TextDeduper,
+    scratch: &mut Scratch,
     out: &mut FlatScene,
     ctx: LayerCtx,
 ) {
@@ -1721,15 +1980,6 @@ fn flatten_entity(
                 },
             );
         }
-        EntityKind::Point { at } => {
-            let p = xf.apply(*at);
-            out.points.push(FlatPoint {
-                handle: e.handle,
-                layer: ec.layer,
-                color: ec.color,
-                at: p,
-            });
-        }
         EntityKind::Insert {
             block,
             at,
@@ -1761,7 +2011,7 @@ fn flatten_entity(
             guard.push(handle);
             if let Some(children) = scene.blocks.get(&handle) {
                 for c in children {
-                    flatten_entity(scene, c, child_xf, depth + 1, guard, dedup, out, ec);
+                    flatten_entity(scene, c, child_xf, depth + 1, guard, dedup, scratch, out, ec);
                 }
             }
             for a in attribs {
@@ -1769,7 +2019,7 @@ fn flatten_entity(
                 // 缩放/旋转/平移算好（存在于父块坐标系），这里只叠加
                 // 祖先块变换；再套一次 child_xf 会把属性文字放大 30 倍
                 // 并错位（浩辰铺装图的 P1/P2/P3/P4 标注爆炸根因）。
-                flatten_entity(scene, a, xf, depth + 1, guard, dedup, out, ec);
+                flatten_entity(scene, a, xf, depth + 1, guard, dedup, scratch, out, ec);
             }
             guard.pop();
             if clip.len() >= 3 {
@@ -1815,104 +2065,7 @@ fn flatten_entity(
                 view_size: *view_size,
             });
         }
-        EntityKind::Hatch {
-            solid,
-            loops,
-            pattern,
-            angle,
-            scale,
-            deflines,
-        } => {
-            let world_loops: Vec<Vec<[f64; 2]>> = loops
-                .iter()
-                .filter(|l| l.len() >= 3)
-                .map(|l| cv_render::transform_polyline(l, &xf))
-                .collect();
-            if world_loops.is_empty() {
-                return;
-            }
-            if *solid {
-                let mut bbox = [
-                    f64::INFINITY,
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                    f64::NEG_INFINITY,
-                ];
-                for lp in &world_loops {
-                    for p in lp {
-                        bbox[0] = bbox[0].min(p[0]);
-                        bbox[1] = bbox[1].min(p[1]);
-                        bbox[2] = bbox[2].max(p[0]);
-                        bbox[3] = bbox[3].max(p[1]);
-                    }
-                }
-                if bbox[0].is_finite() {
-                    out.fills.push(FlatFill {
-                        handle: e.handle,
-                        layer: ec.layer,
-                        color: ec.color,
-                        bbox,
-                        loops: world_loops,
-                    });
-                }
-            } else {
-                // 图案填充：按真实 deflines（已含角度/比例）生成划线族，
-                // 局部坐标生成后统一应用当前块变换。
-                let local_segs = hatch_pattern_segments(loops, deflines, pattern, *angle, *scale);
-                for (a, b) in local_segs {
-                    if out.polylines.len() >= MAX_FLAT_POLYLINES {
-                        out.limited = true;
-                        break;
-                    }
-                    let a = xf.apply(a);
-                    let b = xf.apply(b);
-                    out.polylines.push(FlatPolyline {
-                        handle: e.handle,
-                        layer: ec.layer,
-                        color: ec.color,
-                        linetype: e.linetype.clone(),
-                        lineweight: e.lineweight,
-                        bbox: [
-                            a[0].min(b[0]),
-                            a[1].min(b[1]),
-                            a[0].max(b[0]),
-                            a[1].max(b[1]),
-                        ],
-                        pts: vec![a, b],
-                    });
-                }
-            }
-        }
-        _ => {
-            for poly in cv_render::entity_polylines_fixed(e) {
-                if poly.len() < 2 {
-                    continue;
-                }
-                let world = cv_render::transform_polyline(&poly, &xf);
-                if world.len() >= 2 {
-                    if out.polylines.len() >= MAX_FLAT_POLYLINES {
-                        out.limited = true;
-                        continue;
-                    }
-                    let mut bbox = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-                    for p in &world {
-                        bbox[0] = bbox[0].min(p[0]);
-                        bbox[1] = bbox[1].min(p[1]);
-                        bbox[2] = bbox[2].max(p[0]);
-                        bbox[3] = bbox[3].max(p[1]);
-                    }
-                    out.polylines.push(FlatPolyline {
-                        handle: e.handle,
-                        layer: ec.layer,
-                        color: ec.color,
-                        linetype: e.linetype.clone(),
-                        lineweight: e.lineweight,
-                        bbox,
-                        pts: world,
-                    });
-                }
-            }
-        }
+        _ => emit_geometry(e, xf, ec, scratch, out),
     }
 }
 
@@ -2368,6 +2521,43 @@ mod tests {
         assert_eq!(p2s.len(), 2, "只保留一份近邻重复和一个远处同名标签");
         let near = p2s.iter().find(|t| t.text.at[0].abs() < 100.0).unwrap();
         assert!((near.text.height - 100.0).abs() < 1e-9, "重复时保留字号更大的标签");
+    }
+
+    /// 稳定基数排序必须与稳定比较排序给出同一排列（相等键保持原下标次序）。
+    #[test]
+    fn radix_sort_matches_stable_sort() {
+        // 构造：大量相等键 + 窄值域 + 真随机分布三种数据，去重后比对。
+        let make = |seed: u32, n: usize, mask: u32| -> Vec<u32> {
+            let mut v = Vec::with_capacity(n);
+            let mut x = seed.wrapping_mul(2654435761).wrapping_add(12345);
+            for _ in 0..n {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                v.push((x >> 8) & mask);
+            }
+            v
+        };
+        for (seed, n, mask) in [(1u32, 5000usize, 0xFFFFu32), (7, 5000, 7), (9, 5000, 0xFFFF_FFFF), (11, 1, 3)] {
+            let keys = make(seed, n, mask);
+            let mut order: Vec<u32> = (0..n as u32).collect();
+            // 先打乱初始下标，避免「初始有序」掩盖稳定性问题。
+            let mut perm: Vec<u32> = order.clone();
+            let mut x = seed ^ 0x9E37_79B9;
+            for i in (1..n).rev() {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                perm.swap(i, (x as usize) % (i + 1));
+            }
+            order = perm;
+            let mut expect_pairs: Vec<(u32, u32)> =
+                order.iter().copied().zip(keys.iter().copied()).collect();
+            expect_pairs.sort_by_key(|p| p.1); // 稳定排序
+            let expect_order: Vec<u32> = expect_pairs.iter().map(|p| p.0).collect();
+
+            let mut got_order = order.clone();
+            let mut got_keys = keys.clone();
+            stable_radix_sort_pair(&mut got_order, &mut got_keys);
+            assert_eq!(got_order, expect_order, "seed={seed} n={n}");
+            assert!(got_keys.windows(2).all(|w| w[0] <= w[1]));
+        }
     }
 
     #[test]

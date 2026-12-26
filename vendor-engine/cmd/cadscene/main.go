@@ -12,6 +12,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -274,6 +275,10 @@ func cmdScene(args []string) {
 	if err := writeScene(w, doc, classes); err != nil {
 		f.Close()
 		fail(exitWriteFailed, "写场景失败", err.Error())
+	}
+	if err := w.flush(); err != nil {
+		f.Close()
+		fail(exitWriteFailed, "写盘失败", err.Error())
 	}
 	if err := f.Close(); err != nil {
 		fail(exitWriteFailed, "写盘失败", err.Error())
@@ -748,8 +753,11 @@ func parseFile(path string) (*cad.Document, map[uint16]string, error) {
 }
 
 // ndjsonWriter 逐行写 JSON 对象。
+// 行级 Write 走 1 MiB 缓冲：十万实体场景原本每行一次 write(2)，这里合并成
+// 约每 1 MiB 一次；输出字节与逐行直写完全一致（换行仍由 line 追加）。
 type ndjsonWriter struct {
-	f *os.File
+	f  *os.File
+	bw *bufio.Writer
 }
 
 func (w *ndjsonWriter) line(v any) error {
@@ -757,8 +765,20 @@ func (w *ndjsonWriter) line(v any) error {
 	if err != nil {
 		return err
 	}
-	_, err = w.f.Write(append(b, '\n'))
+	b = append(b, '\n')
+	if w.bw == nil {
+		w.bw = bufio.NewWriterSize(w.f, 1<<20)
+	}
+	_, err = w.bw.Write(b)
 	return err
+}
+
+// flush 把缓冲行刷到文件；调用方必须在 f.Close() 之前调用并把错误按原样上报。
+func (w *ndjsonWriter) flush() error {
+	if w.bw == nil {
+		return nil
+	}
+	return w.bw.Flush()
 }
 
 // writeScene 遍历文档写 scene.ndjson。顺序固定：meta → layer* → blockdef* →
@@ -1248,8 +1268,8 @@ func entityLineRaw(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.Ent
 				dashes = []float64{}
 			}
 			defs = append(defs, map[string]any{
-				"angle": dl.Angle,
-				"pt0": []float64{dl.Pt0.X, dl.Pt0.Y},
+				"angle":  dl.Angle,
+				"pt0":    []float64{dl.Pt0.X, dl.Pt0.Y},
 				"offset": []float64{dl.Offset.X, dl.Offset.Y},
 				"dashes": dashes,
 			})
@@ -1713,13 +1733,9 @@ func extents(doc *cad.Document) ([2]float64, [2]float64) {
 		}
 	}
 	if len(xs) >= 4 {
-		sort.Float64s(xs)
-		sort.Float64s(ys)
-		at := func(a []float64, q float64) float64 {
-			return a[int(float64(len(a)-1)*q)]
-		}
-		minX, maxX := at(xs, 0.005), at(xs, 0.995)
-		minY, maxY := at(ys, 0.005), at(ys, 0.995)
+		// 只要两个分位：选择代替整列排序（数值相同，后续 principalRange 与顺序无关）。
+		minX, maxX := drawing.QuantileAt(xs, 0.005), drawing.QuantileAt(xs, 0.995)
+		minY, maxY := drawing.QuantileAt(ys, 0.005), drawing.QuantileAt(ys, 0.995)
 		if maxX-minX > 0 && maxY-minY > 0 {
 			minX, maxX = principalRange(xs, minX, maxX)
 			minY, maxY = principalRange(ys, minY, maxY)
@@ -1756,13 +1772,8 @@ func extents(doc *cad.Document) ([2]float64, [2]float64) {
 		}
 		return [2]float64{b.MinX, b.MinY}, [2]float64{b.MaxX, b.MaxY}
 	}
-	sort.Float64s(xs)
-	sort.Float64s(ys)
-	at := func(a []float64, q float64) float64 {
-		return a[int(float64(len(a)-1)*q)]
-	}
-	minX, maxX := at(xs, 0.005), at(xs, 0.995)
-	minY, maxY := at(ys, 0.005), at(ys, 0.995)
+	minX, maxX := drawing.QuantileAt(xs, 0.005), drawing.QuantileAt(xs, 0.995)
+	minY, maxY := drawing.QuantileAt(ys, 0.005), drawing.QuantileAt(ys, 0.995)
 	if maxX-minX <= 0 || maxY-minY <= 0 {
 		b := drawing.PrimitivesBounds(prims)
 		if b.Invalid() {

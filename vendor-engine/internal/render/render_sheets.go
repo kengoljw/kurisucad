@@ -1365,12 +1365,14 @@ func quantileSheetBounds(prims []drawing.Primitive) drawing.Box2 {
 	if len(xs) < 4 {
 		return drawing.PrimitivesBounds(prims)
 	}
-	sort.Float64s(xs)
-	sort.Float64s(ys)
-	at := func(sorted []float64, q float64) float64 {
-		return sorted[int(float64(len(sorted)-1)*q)]
+	// 只问 0.5%/99.5% 两个分位：用选择代替整列排序（结果数值相同），
+	// 后续 principalRange 只做直方图统计，与元素顺序无关。
+	b := drawing.Box2{
+		MinX: drawing.QuantileAt(xs, 0.005),
+		MinY: drawing.QuantileAt(ys, 0.005),
+		MaxX: drawing.QuantileAt(xs, 0.995),
+		MaxY: drawing.QuantileAt(ys, 0.995),
 	}
-	b := drawing.Box2{MinX: at(xs, 0.005), MinY: at(ys, 0.005), MaxX: at(xs, 0.995), MaxY: at(ys, 0.995)}
 	if b.MaxX-b.MinX <= 0 || b.MaxY-b.MinY <= 0 {
 		return drawing.RobustBounds(prims)
 	}
