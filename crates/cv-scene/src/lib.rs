@@ -306,6 +306,24 @@ fn parse_entity(v: &Value) -> Result<Entity, String> {
                 .and_then(|x| x.as_f64())
                 .filter(|s| s.is_finite() && *s != 0.0)
                 .unwrap_or(1.0),
+            deflines: v
+                .get("deflines")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|d| cv_core::HatchDefLine {
+                            angle: d.get("angle").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                            pt0: arr2(d, "pt0").unwrap_or([0.0, 0.0]),
+                            offset: arr2(d, "offset").unwrap_or([0.0, 0.0]),
+                            dashes: d
+                                .get("dashes")
+                                .and_then(|x| x.as_array())
+                                .map(|a| a.iter().filter_map(|v| v.as_f64()).collect())
+                                .unwrap_or_default(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             loops: v
                 .get("loops")
                 .and_then(|x| x.as_array())

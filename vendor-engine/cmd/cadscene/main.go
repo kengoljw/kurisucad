@@ -361,7 +361,11 @@ func cmdRender(args []string) {
 			if i+1 >= len(args) {
 				fail(exitBadArgs, "--width 缺少值", "")
 			}
-			fmt.Sscanf(args[i+1], "%d", &width)
+			w, err := strconv.Atoi(args[i+1])
+			if err != nil || w < 1 || w > 16384 {
+				fail(exitBadArgs, "--width 需为 1..16384 的整数", args[i+1])
+			}
+			width = w
 			i++
 		case a == "--layout":
 			if i+1 >= len(args) {
@@ -1237,10 +1241,24 @@ func entityLineRaw(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.Ent
 		if len(loops) == 0 {
 			return nil
 		}
+		defs := make([]map[string]any, 0, len(e.Deflines))
+		for _, dl := range e.Deflines {
+			dashes := dl.Dashes
+			if dashes == nil {
+				dashes = []float64{}
+			}
+			defs = append(defs, map[string]any{
+				"angle": dl.Angle,
+				"pt0": []float64{dl.Pt0.X, dl.Pt0.Y},
+				"offset": []float64{dl.Offset.X, dl.Offset.Y},
+				"dashes": dashes,
+			})
+		}
 		return map[string]any{
 			"type": "entity", "kind": "hatch", "layer": layer, "handle": fmt.Sprintf("%X", c.Handle),
 			"solid": e.SolidFill, "loops": loops,
 			"pattern": fixText(e.Name), "angle": e.Angle, "scale": e.ScaleSpacing,
+			"double": e.DoubleFlag, "pattern_type": e.PatternType, "deflines": defs,
 		}
 	case *entity.EntLeader:
 		pts := make([][]float64, 0, len(e.Points))

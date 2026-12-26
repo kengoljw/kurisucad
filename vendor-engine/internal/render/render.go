@@ -35,6 +35,12 @@ type RenderOptions struct {
 	ScaleDenom float64
 }
 
+// 渲染像素尺寸硬上限：防一张恶意图纸（--width 超大或纵横比极端）申请到 PB 级内存。
+const (
+	maxRenderWidth  = 16384
+	maxRenderHeight = 16384
+)
+
 // RenderPNG 将文档模型空间渲染为 PNG 字节流。
 func RenderPNG(doc *drawing.Document, opts RenderOptions) ([]byte, error) {
 	// nil 文档防御：与其他导出 API 的错误返回口径一致，不 panic
@@ -43,6 +49,8 @@ func RenderPNG(doc *drawing.Document, opts RenderOptions) ([]byte, error) {
 	}
 	if opts.Width <= 0 {
 		opts.Width = 2048
+	} else if opts.Width > maxRenderWidth {
+		opts.Width = maxRenderWidth
 	}
 	if opts.Background == (color.RGBA{}) {
 		opts.Background = color.RGBA{255, 255, 255, 255}
@@ -81,6 +89,8 @@ func RenderPNG(doc *drawing.Document, opts RenderOptions) ([]byte, error) {
 	height := int((bbox.MaxY-bbox.MinY)*scale + 0.5)
 	if height < 1 {
 		height = 1
+	} else if height > maxRenderHeight {
+		height = maxRenderHeight
 	}
 
 	// 3. 光栅化

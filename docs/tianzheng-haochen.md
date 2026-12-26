@@ -87,3 +87,14 @@ ODA 规范第 29 章的图形分块流（直线/多段线/圆/圆弧/文字等�
 - [XiaoGuai23/cad-operations-skill](https://github.com/XiaoGuai23/cad-operations-skill)：
   其 `hvac/tianzheng_proxy.py` 是 `ACAD_PROXY_ENTITY` 私有位流分析与重建的 Python 参考（针对 PROXYGRAPHICS=0）。
 - 本次收集到的真实样本（Yzm889/TianZheng-ai-plugin 的验收 DWG 含 `TCH_AXIS_LABEL / TCH_WALL / TCH_DIMENSION2` 等 CLASSES 类名但实体已为标准图元；CadButEaas 的 `报告厅5.dxf` 是 T3 风格中文建筑图）已纳入社区样本回归，见 `docs/community-samples-verify-20261222.json`。
+
+
+## 图案填充（HATCH，2026-12-26）
+
+- 非实心图案填充不再只描边界：侧车场景 JSON 输出 `deflines`（角度/原点/偏移/划线表），
+  主程序展平与侧车 PNG/SVG/PDF 导出都按真实图案定义线生成多族平行划线、实段/空段/点划线，
+  按偶奇规则（含内孔）裁剪到边界环内，并随块变换一起缩放旋转。
+- DXF 组码 52/53 角度读取转弧度、写出转回角度（与 DWG 位流及渐变角度口径一致），
+  并修复 DXF 图案定义线尾部重复追加一条的问题。
+- 极端密集的病态图案（扫描线数 × 边界顶点数超过 50,000,000 预算）跳过该定义线族，
+  避免加载/导出卡顿。

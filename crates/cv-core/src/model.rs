@@ -192,12 +192,30 @@ pub enum EntityKind {
         solid: bool,
         #[serde(default)]
         pattern: String,
+        /// 填充图案角度（弧度；仅作兜底与界面信息，deflines 已含最终方向）。
         #[serde(default)]
         angle: f64,
+        /// 填充图案比例（仅作兜底与界面信息，deflines 已含最终比例）。
         #[serde(default)]
         scale: f64,
+        /// 图案定义线（角度/原点/偏移/划线表，已应用角度与比例）。
+        #[serde(default)]
+        deflines: Vec<HatchDefLine>,
         loops: Vec<Vec<[f64; 2]>>,
     },
+}
+
+/// HATCH 图案定义线：角度为弧度，原点/偏移/划线均为实体坐标单位。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct HatchDefLine {
+    #[serde(default)]
+    pub angle: f64,
+    #[serde(default)]
+    pub pt0: [f64; 2],
+    #[serde(default)]
+    pub offset: [f64; 2],
+    #[serde(default)]
+    pub dashes: Vec<f64>,
 }
 
 /// 单个实体。

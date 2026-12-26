@@ -1385,7 +1385,7 @@ func (st *DxfState) buildHatch(rec *DxfRec, base *entity.BaseEntity) any {
 		h.PatternType = uint16(v)
 	}
 	if v, ok := rec.floatVal(52); ok {
-		h.Angle = v
+		h.Angle = dxfDegToRad(v)
 	}
 	if v, ok := rec.floatVal(41); ok {
 		h.ScaleSpacing = v
@@ -1398,16 +1398,17 @@ func (st *DxfState) buildHatch(rec *DxfRec, base *entity.BaseEntity) any {
 	numDeflines, _ := rec.intVal(78)
 	if numDeflines > 0 && numDeflines < 10_000 {
 		var cur *entity.HatchDefLine
-		var dashes int
+		flush := func() {
+			if cur != nil {
+				h.Deflines = append(h.Deflines, *cur)
+				cur = nil
+			}
+		}
 		for _, p := range rec.pairs {
 			switch p.Code {
 			case 53:
-				if cur != nil {
-					h.Deflines = append(h.Deflines, *cur)
-				}
-				h.Deflines = append(h.Deflines, entity.HatchDefLine{Angle: p.floatValue()})
-				cur = &h.Deflines[len(h.Deflines)-1]
-				dashes = 0
+				flush()
+				cur = &entity.HatchDefLine{Angle: dxfDegToRad(p.floatValue())}
 			case 43:
 				if cur != nil {
 					cur.Pt0.X = p.floatValue()
@@ -1424,20 +1425,13 @@ func (st *DxfState) buildHatch(rec *DxfRec, base *entity.BaseEntity) any {
 				if cur != nil {
 					cur.Offset.Y = p.floatValue()
 				}
-			case 79:
-				if cur != nil {
-					dashes = int(p.floatValue())
-				}
 			case 49:
-				if cur != nil && dashes > 0 {
+				if cur != nil {
 					cur.Dashes = append(cur.Dashes, p.floatValue())
-					dashes--
 				}
 			}
 		}
-		if cur != nil {
-			h.Deflines = append(h.Deflines, *cur)
-		}
+		flush()
 	}
 	if numPaths <= 0 || numPaths > 100_000 {
 		return h

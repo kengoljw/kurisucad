@@ -3,7 +3,7 @@
 //! 每帧只做视口投影与剔除，不再重复离散化（大图性能），同时为测量
 //! 提供端点吸附候选集。
 
-use cv_core::{Entity, EntityKind, Scene, Text};
+use cv_core::{Entity, EntityKind, HatchDefLine, Scene, Text};
 use cv_render::Xform;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -717,6 +717,7 @@ fn emit_direct_geometry(
             pattern,
             angle,
             scale,
+            deflines,
         } => {
             let world_loops: Vec<Vec<[f64; 2]>> = loops
                 .iter()
@@ -751,18 +752,12 @@ fn emit_direct_geometry(
                     });
                 }
             } else {
-                let ang = if angle.abs() < 1e-9 {
-                    if pattern.to_ascii_uppercase().starts_with("AN") {
-                        std::f64::consts::FRAC_PI_4
-                    } else {
-                        0.0
-                    }
-                } else {
-                    *angle
-                };
-                let spacing = (3.175 * scale.abs().max(0.05)).max(0.05);
-                let segs = hatch_segments(&world_loops, ang, spacing);
-                for (a, b) in segs {
+                // 图案填充：按真实 deflines（已含角度/比例）生成划线族，
+                // 局部坐标生成后统一应用当前块变换。
+                let local_segs = hatch_pattern_segments(loops, deflines, pattern, *angle, *scale);
+                for (a, b) in local_segs {
+                    let a = xf.apply(a);
+                    let b = xf.apply(b);
                     out.polylines.push(FlatPolyline {
                         handle: e.handle,
                         layer: ctx.layer,
@@ -1826,6 +1821,7 @@ fn flatten_entity(
             pattern,
             angle,
             scale,
+            deflines,
         } => {
             let world_loops: Vec<Vec<[f64; 2]>> = loops
                 .iter()
@@ -1860,24 +1856,16 @@ fn flatten_entity(
                     });
                 }
             } else {
-                // 图案填充近似：按 pattern 角度/间距生成斜线（偶奇规则裁到边界内）
-                let ang = if angle.abs() < 1e-9 {
-                    // AN 系列常见 45° 斜线；其它默认水平线
-                    if pattern.to_ascii_uppercase().starts_with("AN") {
-                        std::f64::consts::FRAC_PI_4
-                    } else {
-                        0.0
-                    }
-                } else {
-                    *angle
-                };
-                let spacing = (3.175 * scale.abs().max(0.05)).max(0.05);
-                let segs = hatch_segments(&world_loops, ang, spacing);
-                for (a, b) in segs {
+                // 图案填充：按真实 deflines（已含角度/比例）生成划线族，
+                // 局部坐标生成后统一应用当前块变换。
+                let local_segs = hatch_pattern_segments(loops, deflines, pattern, *angle, *scale);
+                for (a, b) in local_segs {
                     if out.polylines.len() >= MAX_FLAT_POLYLINES {
                         out.limited = true;
                         break;
                     }
+                    let a = xf.apply(a);
+                    let b = xf.apply(b);
                     out.polylines.push(FlatPolyline {
                         handle: e.handle,
                         layer: ec.layer,
@@ -1928,6 +1916,197 @@ fn flatten_entity(
     }
 }
 
+
+const MAX_HATCH_DEFLINE_SEGS: usize = 50_000;
+const MAX_HATCH_DEFLINE_LINES: usize = 50_000;
+/// 单条定义线扫描线数 × 边界顶点数上限：病态密集图案（如小比例填充
+/// 覆盖巨大范围）直接跳过，避免加载/导出卡死。
+const MAX_HATCH_DEFLINE_WORK: f64 = 50_000_000.0;
+
+/// 图案填充线段生成：优先用真实图案定义线（已应用角度/比例），
+/// 无定义线时退回按图案名/角度/比例的等距斜线近似。
+fn hatch_pattern_segments(
+    loops: &[Vec<[f64; 2]>],
+    deflines: &[HatchDefLine],
+    pattern: &str,
+    angle: f64,
+    scale: f64,
+) -> Vec<([f64; 2], [f64; 2])> {
+    let valid_loops: Vec<&Vec<[f64; 2]>> = loops.iter().filter(|l| l.len() >= 3).collect();
+    if valid_loops.is_empty() {
+        return Vec::new();
+    }
+    if !deflines.is_empty() {
+        let mut out = Vec::new();
+        for dl in deflines {
+            if out.len() >= MAX_HATCH_DEFLINE_SEGS {
+                break;
+            }
+            hatch_defline_segments(&valid_loops, dl, &mut out);
+        }
+        return out;
+    }
+    let ang = if angle.abs() < 1e-9 {
+        if pattern.to_ascii_uppercase().starts_with("AN") {
+            std::f64::consts::FRAC_PI_4
+        } else {
+            0.0
+        }
+    } else {
+        angle
+    };
+    let spacing = (3.175 * scale.abs().max(0.05)).max(0.05);
+    hatch_segments(loops, ang, spacing)
+}
+
+/// 单条图案定义线的平行线族 + 划线序列，偶奇规则裁剪到边界环内。
+fn hatch_defline_segments(
+    loops: &[&Vec<[f64; 2]>],
+    dl: &HatchDefLine,
+    out: &mut Vec<([f64; 2], [f64; 2])>,
+) {
+    let (sa, ca) = dl.angle.sin_cos();
+    let to_uv = |p: [f64; 2]| -> [f64; 2] { [p[0] * ca + p[1] * sa, -p[0] * sa + p[1] * ca] };
+    let from_uv = |u: f64, v: f64| -> [f64; 2] { [u * ca - v * sa, u * sa + v * ca] };
+    // 垂直间距 = offset · 法线；offset 平行分量只影响各线相位。
+    let perp = dl.offset[0] * (-sa) + dl.offset[1] * ca;
+    if perp.abs() < 1e-12 {
+        return;
+    }
+    let mut uv_loops: Vec<Vec<[f64; 2]>> = Vec::with_capacity(loops.len());
+    let mut vmin = f64::INFINITY;
+    let mut vmax = f64::NEG_INFINITY;
+    for l in loops {
+        let uv: Vec<[f64; 2]> = l.iter().map(|p| to_uv(*p)).collect();
+        for p in &uv {
+            vmin = vmin.min(p[1]);
+            vmax = vmax.max(p[1]);
+        }
+        uv_loops.push(uv);
+    }
+    if !vmin.is_finite() || !vmax.is_finite() {
+        return;
+    }
+    let p0v = dl.pt0[0] * (-sa) + dl.pt0[1] * ca;
+    let (k0f, k1f) = if perp > 0.0 {
+        ((vmin - p0v) / perp, (vmax - p0v) / perp)
+    } else {
+        ((vmax - p0v) / perp, (vmin - p0v) / perp)
+    };
+    let k0f = k0f.ceil();
+    let k1f = k1f.floor();
+    if !k0f.is_finite() || !k1f.is_finite() || k0f > k1f || k0f.abs() > 1e15 || k1f.abs() > 1e15 {
+        return;
+    }
+    let mut k0 = k0f as i64;
+    let k1 = k1f as i64;
+    let edge_total: usize = loops.iter().map(|l| l.len()).sum();
+    let line_count = (k1f - k0f + 1.0).max(0.0);
+    // 病态密集图案：扫描线过密或与边界求交工作量过大时跳过整条定义线
+    if line_count * edge_total.max(1) as f64 > MAX_HATCH_DEFLINE_WORK {
+        return;
+    }
+    if k1.saturating_sub(k0) > MAX_HATCH_DEFLINE_LINES as i64 {
+        k0 = k1.saturating_sub(MAX_HATCH_DEFLINE_LINES as i64);
+    }
+    while k0 <= k1 {
+        if out.len() >= MAX_HATCH_DEFLINE_SEGS {
+            return;
+        }
+        let ox = dl.pt0[0] + (k0 as f64) * dl.offset[0];
+        let oy = dl.pt0[1] + (k0 as f64) * dl.offset[1];
+        let v = -ox * sa + oy * ca;
+        let u0 = ox * ca + oy * sa;
+        let mut xs: Vec<f64> = Vec::new();
+        for l in &uv_loops {
+            let n = l.len();
+            for i in 0..n {
+                let a = l[i];
+                let b = l[(i + 1) % n];
+                if (a[1] <= v && b[1] > v) || (b[1] <= v && a[1] > v) {
+                    let t = (v - a[1]) / (b[1] - a[1]);
+                    xs.push(a[0] + t * (b[0] - a[0]));
+                }
+            }
+        }
+        k0 += 1;
+        if xs.len() < 2 {
+            continue;
+        }
+        xs.sort_by(|a, b| a.total_cmp(b));
+        for pair in xs.chunks_exact(2) {
+            let (ia, ib) = (pair[0], pair[1]);
+            if ib - ia <= 1e-9 {
+                continue;
+            }
+            if dl.dashes.is_empty() {
+                out.push((from_uv(ia, v), from_uv(ib, v)));
+                if out.len() >= MAX_HATCH_DEFLINE_SEGS {
+                    return;
+                }
+            } else {
+                hatch_dash_segments(&dl.dashes, ia, ib, u0, v, &from_uv, out);
+                if out.len() >= MAX_HATCH_DEFLINE_SEGS {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// 把划线序列（正=实段、负=空段、0=点）按边界区间 [a,b] 裁剪输出。
+fn hatch_dash_segments(
+    dashes: &[f64],
+    a: f64,
+    b: f64,
+    u0: f64,
+    v: f64,
+    from_uv: &dyn Fn(f64, f64) -> [f64; 2],
+    out: &mut Vec<([f64; 2], [f64; 2])>,
+) {
+    let period: f64 = dashes.iter().map(|d| d.abs()).sum();
+    if period <= 1e-12 || b <= a {
+        return;
+    }
+    let dot_len = (period * 0.02).max(1e-9);
+    let c0f = ((a - u0) / period).floor();
+    let c1f = ((b - u0) / period).ceil();
+    if !c0f.is_finite() || !c1f.is_finite() || c0f.abs() > 1e15 || c1f.abs() > 1e15 {
+        return;
+    }
+    let c0 = c0f as i64;
+    let mut c1 = c1f as i64;
+    if c1.saturating_sub(c0) > MAX_HATCH_DEFLINE_LINES as i64 {
+        c1 = c0.saturating_add(MAX_HATCH_DEFLINE_LINES as i64);
+    }
+    for c in c0..=c1 {
+        if out.len() >= MAX_HATCH_DEFLINE_SEGS {
+            return;
+        }
+        let mut pos = u0 + (c as f64) * period;
+        for &d in dashes {
+            if out.len() >= MAX_HATCH_DEFLINE_SEGS {
+                return;
+            }
+            if d > 0.0 {
+                let s = pos.max(a);
+                let e = (pos + d).min(b);
+                if e > s + 1e-12 {
+                    out.push((from_uv(s, v), from_uv(e, v)));
+                }
+                pos += d;
+            } else if d == 0.0 {
+                let s = pos.max(a);
+                let e = (pos + dot_len).min(b);
+                if e > s {
+                    out.push((from_uv(s, v), from_uv(e, v)));
+                }
+            } else {
+                pos += -d;
+            }
+        }
+    }
+}
 
 /// 在一组闭合边界环内生成等距平行斜线（偶奇规则，支持凹多边形与孔洞）。
 /// 返回世界坐标线段列表；线段总数上限 50000，防止超大填充卡死。
@@ -1987,6 +2166,7 @@ mod tests {
     use cv_core::{EntityKind, Scene};
     use std::collections::BTreeMap;
 
+
     #[test]
     fn hatch_pattern_generates_lines_inside_boundary() {
         let mut scene = Scene::default();
@@ -2001,6 +2181,7 @@ mod tests {
                 pattern: "ANSI31".into(),
                 angle: 0.0,
                 scale: 1.0,
+                deflines: vec![],
                 loops: vec![vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]]],
             },
         });
@@ -2011,6 +2192,79 @@ mod tests {
                 assert!(p[0] >= -1e-6 && p[0] <= 20.0 + 1e-6, "x={}", p[0]);
                 assert!(p[1] >= -1e-6 && p[1] <= 20.0 + 1e-6, "y={}", p[1]);
             }
+        }
+    }
+
+    #[test]
+    fn hatch_deflines_generate_dashed_pattern_inside_boundary() {
+        let hd = HatchDefLine {
+            angle: 0.0,
+            pt0: [0.0, 5.0],
+            offset: [0.0, 10.0],
+            dashes: vec![20.0, -10.0],
+        };
+        let loops = vec![vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]];
+        let segs = hatch_pattern_segments(&loops, &[hd], "ANSI31", 0.0, 1.0);
+        // y=5..95 共 10 条水平线，每条 [0,20][30,50][60,80][90,100]
+        assert_eq!(segs.len(), 40, "deflines 划线数量不符");
+        for (a, b) in &segs {
+            assert!((a[1] - b[1]).abs() < 1e-9, "应为水平划线: {a:?}->{b:?}");
+            assert!(a[1] >= 5.0 - 1e-9 && a[1] <= 95.0 + 1e-9);
+            assert!(a[0] >= -1e-9 && b[0] <= 100.0 + 1e-9);
+            assert!(b[0] - a[0] <= 20.0 + 1e-9);
+        }
+    }
+
+    #[test]
+    fn hatch_deflines_follow_insert_transform() {
+        let mut scene = Scene::default();
+        let mut blocks = BTreeMap::new();
+        blocks.insert(
+            0x20u64,
+            vec![Entity {
+                handle: 1,
+                layer: 0,
+                color: None,
+                linetype: None,
+                lineweight: None,
+                kind: EntityKind::Hatch {
+                    solid: false,
+                    pattern: "USER".into(),
+                    angle: 0.0,
+                    scale: 1.0,
+                    deflines: vec![HatchDefLine {
+                        angle: 0.0,
+                        pt0: [0.0, 5.0],
+                        offset: [0.0, 10.0],
+                        dashes: vec![],
+                    }],
+                    loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]],
+                },
+            }],
+        );
+        scene.blocks = blocks;
+        scene.entities.push(Entity {
+            handle: 2,
+            layer: 0,
+            color: None,
+            linetype: None,
+            lineweight: None,
+            kind: EntityKind::Insert {
+                block: "20".into(),
+                at: [100.0, 200.0],
+                scale: [2.0, 2.0],
+                rot: 0.0,
+                attribs: vec![],
+                clip: vec![],
+            },
+        });
+        let flat = flatten(&scene);
+        assert!(!flat.polylines.is_empty(), "块内图案填充应展开为划线");
+        for pl in &flat.polylines {
+            // 局部 y=5 → 世界 y=210；块比例 2 同时放大偏移/范围
+            assert!(pl.pts[0][1] >= 210.0 - 1e-6, "y 未按块变换缩放: {:?}", pl.pts);
+            assert!(pl.pts[0][1] <= 230.0 + 1e-6);
+            assert!(pl.pts[0][0] >= 100.0 - 1e-6 && pl.pts[1][0] <= 120.0 + 1e-6);
         }
     }
 

@@ -290,8 +290,20 @@ func (ts *Tessellator) appendEntityBody(out []Primitive, ent any, t Xform, depth
 		out = append(out, Primitive{Kind: 0, Strokes: tessUnderlay(e, t), Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "UNDERLAY"})
 	case *entity.EntHatch:
 		// SolidFill=true 为实心填充语义（PDF 输出接合成环真填充），图案型
-		//（SolidFill=false，剖面线由查看器/线簇表达）保持描边口径——Kind0
+		//（SolidFill=false，剖面线按 deflines 真实图案生成划线族）——Kind0
 		// 标记区分，渲染层按 Kind0 分派
+		if !e.SolidFill {
+			if segs := HatchPatternStrokes(e); len(segs) > 0 {
+				strokes := make([]Stroke, 0, len(segs))
+				for _, s := range segs {
+					a := t.Apply(entity.Point2{X: s.X1, Y: s.Y1})
+					b := t.Apply(entity.Point2{X: s.X2, Y: s.Y2})
+					strokes = append(strokes, Stroke{a.X, a.Y, b.X, b.Y})
+				}
+				out = append(out, Primitive{Kind: 0, Strokes: strokes, Color: ts.ctxColor, Layer: ts.ctxLayer, Kind0: "HATCH"})
+				return out
+			}
+		}
 		kind0 := "HATCH"
 		if e.SolidFill {
 			kind0 = "HATCH_SOLID"

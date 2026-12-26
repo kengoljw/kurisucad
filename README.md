@@ -87,7 +87,7 @@ DWG/DXF 解码没有重写，用的是 Apache-2.0 的 [unitedrhino/go-cad](https
 | STEP / STL / GLB 等三维 | v1 不做 |
 | 图纸空间 / 布局 | 支持；底部「模型 / 布局」标签切换，布局图元按图纸空间坐标显示，视口内投影显示模型空间内容 |
 
-二维实体覆盖：`line / polyline（含凸度）/ arc / circle / ellipse / spline / point / text / mtext / insert / solid / hatch`（实心填充用 lyon 三角化上色，图案填充画边界）、`dimension`（优先展开匿名块）、`mline`、`leader`、`multileader`（引线与文字）、`wipeout`（遮罩边界）、`viewport`（视口框 + 视口内模型投影）、`attrib`。仍会跳过的主要是无边界路径的图案填充、`ray / xline` 和未知动态类。
+二维实体覆盖：`line / polyline（含凸度）/ arc / circle / ellipse / spline / point / text / mtext / insert / solid / hatch`（实心填充用 lyon 三角化上色，图案填充按 DWG/DXF 图案定义线绘制多族平行划线、划线/点序列，偶奇规则裁剪到边界环内）、`dimension`（优先展开匿名块）、`mline`、`leader`、`multileader`（引线与文字）、`wipeout`（遮罩边界）、`viewport`（视口框 + 视口内模型投影）、`attrib`。仍会跳过的主要是无边界路径的图案填充、`ray / xline` 和未知动态类；极端密集的病态图案（扫描线数×边界顶点数超预算）会跳过该族以免界面卡顿。
 
 ## 模型空间与图纸空间布局
 

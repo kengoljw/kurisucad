@@ -187,6 +187,21 @@ CADVIEW_GOCAD='D:\liang.jiwei\Documents\kurisuCAD\gocad.exe' \
 - 说明：测试中发现测试目录 `engine.json` 的 sha256 未随 `gocad.exe` 更新会导致
   「引擎文件校验失败」；已同步更新该目录的 `engine.json`，打包脚本会自动重算。
 
+## 图案填充（2026-12-26）
+
+- 非实心 HATCH 由「只描边界环 / 单族等距斜线近似」改为按 DWG/DXF 图案定义线
+  （`deflines`：角度/原点/偏移/划线表，CAD 保存时已应用填充角度与比例）生成：
+  多族平行线、实线/空段/点划线，偶奇规则裁剪到边界环内（支持内孔），块内填充随变换缩放旋转。
+- 侧车 `scene` 行新增 `deflines`/`double`/`pattern_type`；DXF 52/53 角度按度读入转弧度、写出转回度
+  （与 DWG 位流及渐变角度 460 同口径），修复 DXF 图案定义线尾部重复追加一条的问题。
+- 主程序展平与侧车 PNG/SVG/PDF 导出共用同一生成规则；病态密集图案按
+  「扫描线数 × 边界顶点数 > 50,000,000」预算跳过该定义线族，避免加载/导出卡死。
+- 验证：`cd vendor-engine && go test ./...` 全过（新增 `hatch_pattern_test.go`、`hatch_angle_test.go`）；
+  `cargo test --release --workspace` 全过（cv-app 24/24，新增 deflines 划线/块变换测试）；
+  真实样本展平：K1 0.46s（381,627 折线）、K1K1_T3 2.49s（2,401,334 折线，修复前 132s）；
+  侧车渲染 K1 1600px 1.37s；`lw_example2018` 金标参照图按新图案渲染重新固化（差异率 0%）。
+- 文档：README 与 `packaging/使用说明.txt` 更新填充能力说明；通用说明见 `docs/tianzheng-haochen.md`。
+
 ## 回滚
 
 本记录是新增测试留档，不影响程序数据；回滚命令如下（已在临时副本上实跑验证）：

@@ -1489,7 +1489,7 @@ func (x *DxfWriter) writeHatch(e *entity.EntHatch, pspace bool) {
 	x.codeValue(75, int64(e.Style))
 	x.codeValue(76, int64(e.PatternType))
 	if !e.SolidFill {
-		x.flt(52, e.Angle)
+		x.radDeg(52, e.Angle)
 		if e.ScaleSpacing != 1 {
 			x.flt(41, e.ScaleSpacing)
 		}
@@ -1497,7 +1497,7 @@ func (x *DxfWriter) writeHatch(e *entity.EntHatch, pspace bool) {
 		x.codeValue(78, int64(len(e.Deflines)))
 		for _, d := range e.Deflines {
 			// 2BD_1 组码：y 值组码为 x 组码 +1（43/44、45/46）
-			x.flt(53, d.Angle)
+			x.radDeg(53, d.Angle)
 			x.flt(43, d.Pt0.X)
 			x.flt(44, d.Pt0.Y)
 			x.flt(45, d.Offset.X)
