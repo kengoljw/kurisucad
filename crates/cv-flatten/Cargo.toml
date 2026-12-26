@@ -1,0 +1,10 @@
+[package]
+name = "cv-flatten"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cv-core = { path = "../cv-core" }
+cv-scene = { path = "../cv-scene" }
+cv-render = { path = "../cv-render" }

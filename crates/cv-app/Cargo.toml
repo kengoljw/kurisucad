@@ -13,6 +13,7 @@ cv-core = { path = "../cv-core" }
 cv-scene = { path = "../cv-scene" }
 cv-engine = { path = "../cv-engine" }
 cv-render = { path = "../cv-render" }
+cv-flatten = { path = "../cv-flatten" }
 cv-measure = { path = "../cv-measure" }
 cv-search = { path = "../cv-search" }
 rfd = "0.18"

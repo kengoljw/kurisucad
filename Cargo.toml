@@ -5,6 +5,7 @@ members = [
     "crates/cv-scene",
     "crates/cv-engine",
     "crates/cv-render",
+    "crates/cv-flatten",
     "crates/cv-measure",
     "crates/cv-search",
     "crates/cv-app",

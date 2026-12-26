@@ -724,6 +724,7 @@ version = "0.4.0"
 dependencies = [
  "cv-core",
  "cv-engine",
+ "cv-flatten",
  "cv-measure",
  "cv-render",
  "cv-scene",
@@ -761,6 +762,15 @@ dependencies = [
  "cv-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "cv-flatten"
+version = "0.4.0"
+dependencies = [
+ "cv-core",
+ "cv-render",
+ "cv-scene",
 ]
 
 [[package]]

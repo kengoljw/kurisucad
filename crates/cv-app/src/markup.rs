@@ -1,6 +1,6 @@
 //! 拾取、吸附、测量标注与文字标注：画布交互的纯计算与绘制辅助。
 
-use crate::flatten;
+use cv_flatten as flatten;
 use cv_core::{Scene, View};
 use eframe::egui::{self, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 use std::f64::consts::TAU;
@@ -744,7 +744,7 @@ pub fn draw_annotations(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flatten::{Bvh, FlatPoint, FlatPolyline, FlatScene};
+    use cv_flatten::{Bvh, FlatPoint, FlatPolyline, FlatScene};
 
     fn flat_one_line() -> FlatScene {
         let mut flat = FlatScene::default();

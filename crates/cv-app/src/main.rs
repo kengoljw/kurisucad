@@ -15,7 +15,7 @@
 mod icons;
 #[allow(dead_code)]
 mod icons_data;
-mod flatten;
+use cv_flatten as flatten;
 mod instance;
 mod runtime;
 mod theme;

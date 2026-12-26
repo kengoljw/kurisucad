@@ -97,7 +97,7 @@ const LAZY_GEOMETRY_THRESHOLD: u64 = 400_000;
 const CACHE_BLOCK_MAX_PRIMS: u64 = 2_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) struct LazyKey {
+pub struct LazyKey {
     pub block: u64,
     pub xf: [u64; 6],
     /// 0 = 整个块子树；1 = 只含该块自身的直接几何（非子 INSERT）。
@@ -110,7 +110,7 @@ pub(crate) struct LazyKey {
 }
 
 impl LazyKey {
-    pub(crate) fn cache_key(&self) -> (u64, u8, u16, u32, u64) {
+    pub fn cache_key(&self) -> (u64, u8, u16, u32, u64) {
         // 裁剪块的局部裁剪多边形取决于实例变换，裁剪实例按 xf+clip 独立缓存；
         // 未裁剪块保持按块共享一份缓存。
         let clip_key = if self.clip_id == 0 {
@@ -173,7 +173,7 @@ fn resolve_ctx(parent: LayerCtx, e: &Entity) -> LayerCtx {
 }
 
 #[derive(Default)]
-pub(crate) struct CachedPrims {
+pub struct CachedPrims {
     pub polylines: Vec<FlatPolyline>,
     pub fills: Vec<FlatFill>,
     pub points: Vec<FlatPoint>,
@@ -198,20 +198,20 @@ struct LazyRoot {
 }
 
 /// 视口内命中的可缓存块实例（供渲染时按屏幕尺寸优先排序）。
-pub(crate) struct LazyDrawItem {
+pub struct LazyDrawItem {
     pub key: LazyKey,
     #[allow(dead_code)]
     pub bbox: [f64; 4],
     pub score: f32,
 }
 
-pub(crate) struct LazyGeometry {
+pub struct LazyGeometry {
     roots: Vec<LazyRoot>,
     root_bvh: Bvh,
     metrics: HashMap<u64, BlockMetric>,
     /// 块定义级本地几何缓存：同一块的所有实例共享，只缓存一份，
     /// 每帧按实例变换到视口绘制；不再为每个实例复制整棵子树。
-    pub(crate) local_cache: RefCell<HashMap<(u64, u8, u16, u32, u64), CachedPrims>>,
+    pub local_cache: RefCell<HashMap<(u64, u8, u16, u32, u64), CachedPrims>>,
     /// XCLIP 裁剪多边形（世界坐标；LazyKey.clip_id = 下标+1）。
     pub(crate) clips: Vec<Vec<[f64; 2]>>,
     pub estimated_prims: u64,
@@ -228,7 +228,7 @@ fn xf_to_bits(xf: &Xform) -> [u64; 6] {
     ]
 }
 
-pub(crate) fn xf_from_bits(b: &[u64; 6]) -> Xform {
+pub fn xf_from_bits(b: &[u64; 6]) -> Xform {
     Xform {
         sx: f64::from_bits(b[0]),
         sy: f64::from_bits(b[1]),
@@ -464,7 +464,7 @@ impl LazyGeometry {
     }
 
     /// 收集视口内命中的块实例（大块自动拆到子块/直接几何段），按屏幕尺寸排序并限量。
-    pub(crate) fn collect_visible(
+    pub fn collect_visible(
         &self,
         scene: &Scene,
         vis_bbox: [f64; 4],
@@ -517,7 +517,7 @@ impl LazyGeometry {
     }
 
     /// 确保该块定义的本地几何已缓存（按块句柄只生成一次）。
-    pub(crate) fn ensure_local(&self, scene: &Scene, key: &LazyKey) {
+    pub fn ensure_local(&self, scene: &Scene, key: &LazyKey) {
         let ck = key.cache_key();
         if self.local_cache.borrow().contains_key(&ck) {
             return;
