@@ -202,6 +202,29 @@ CADVIEW_GOCAD='D:\liang.jiwei\Documents\kurisuCAD\gocad.exe' \
   侧车渲染 K1 1600px 1.37s；`lw_example2018` 金标参照图按新图案渲染重新固化（差异率 0%）。
 - 文档：README 与 `packaging/使用说明.txt` 更新填充能力说明；通用说明见 `docs/tianzheng-haochen.md`。
 
+## 审查修复（2026-12-26）
+
+来源：外部审查包 `kurisucad-review-20261224`（对照 v0.3.1，已按 v0.4.0 重基）。
+
+- 安全（H1/M1）：侧车 `--width` 严格校验 1..16384，非法值走 `exitBadArgs(2)`；`RenderPNG`
+  宽高硬上限 16384，防恶意图纸申请 PB 级内存。验证：`--width 100000/abc/0` 均返回 exit 2，
+  正常 `--width 1600` exit 0。
+- 展平性能（P0，Rust 补丁重基并保留 v0.4.0 的 `LayerCtx`/`handle`/HATCH `deflines`）：
+  直通/惰性两份几何展开收口为 `emit_geometry` + `PrimSink`（A3）；`TextDeduper` 改开放寻址表
+  + 链式桶 + Bloom 预筛；BVH 查询改定长栈；Morton 排序改稳定 LSD 基数排序；`cv-render`
+  新增无分配 `*_into` / `transform_polyline_in_place` 变体（旧函数保留薄封装）。
+- 侧车性能：`ndjsonWriter` 加 1 MiB `bufio` 缓冲（A4）；`extents`/`quantileSheetBounds`
+  分位改 `drawing.QuantileAt` 选择（补全缺失实现，含 NaN 退化排序与等价性测试
+  `TestQuantileAtMatchesSortIndex`）。
+- 可测性（A1/A2）：`flatten.rs` 提成独立 `cv-flatten` crate（依赖 cv-core/scene/render）；
+  `titlebar.rs` 的 `work_rect` 补 `#[cfg(windows)]`，`instance::Outcome` 非 Windows 兼容
+  `allow(dead_code)`，`cargo check -p cv-app --target x86_64-unknown-linux-gnu` 通过（E0433 消除）。
+- 文档：README 修正 crate 数（新增 cv-flatten 后为 9）、图案填充真实绘制说明、渲染后端措辞；
+  `README.promo.md` 同步更新版本 v0.4.0、图案填充表述与 9 个 crate。
+- 验证：`cargo test --workspace` 全过（cv-flatten 16/16、cv-app 9/9、cv-render 14/14 等）；
+  `cd vendor-engine && go test ./...` 11 个包全过（含金标渲染）；`docs/haochen-test/check_HAOCHEN-TEST.py`
+  通过；提交 `9556bbf b2eb92a f41fb57 14da0a7 074ec53 c0d1809` 已推送 `origin/main`。
+
 ## 回滚
 
 本记录是新增测试留档，不影响程序数据；回滚命令如下（已在临时副本上实跑验证）：
