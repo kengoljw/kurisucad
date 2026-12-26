@@ -142,8 +142,8 @@ fn parse_line(
 
     match probe.ty.0.as_str() {
         "meta" => {
-            let raw: MetaLine = serde_json::from_str(line)
-                .map_err(|e| perr(format!("meta 字段解析失败：{e}")))?;
+            let raw: MetaLine =
+                serde_json::from_str(line).map_err(|e| perr(format!("meta 字段解析失败：{e}")))?;
             let schema_u64 = raw
                 .schema
                 .0
@@ -161,8 +161,8 @@ fn parse_line(
             scene.meta = meta;
         }
         "layer" => {
-            let l: cv_core::Layer = serde_json::from_str(line)
-                .map_err(|e| perr(format!("layer 解析失败：{e}")))?;
+            let l: cv_core::Layer =
+                serde_json::from_str(line).map_err(|e| perr(format!("layer 解析失败：{e}")))?;
             scene.layers.push(l);
         }
         "entity" => {
@@ -174,7 +174,11 @@ fn parse_line(
                     if let EntityKind::Text(ref t) = e.kind {
                         scene.texts.push(t.clone());
                     } else if let EntityKind::MText {
-                        ref text, at, h, rot, attach,
+                        ref text,
+                        at,
+                        h,
+                        rot,
+                        attach,
                     } = e.kind
                     {
                         let (halign, valign) = mtext_align(attach);
@@ -199,17 +203,17 @@ fn parse_line(
             }
         }
         "sheet" => {
-            let s: Sheet = serde_json::from_str(line)
-                .map_err(|e| perr(format!("sheet 解析失败：{e}")))?;
+            let s: Sheet =
+                serde_json::from_str(line).map_err(|e| perr(format!("sheet 解析失败：{e}")))?;
             scene.sheets.push(s);
         }
         "stats" => {
-            scene.stats = serde_json::from_str(line)
-                .map_err(|e| perr(format!("stats 解析失败：{e}")))?;
+            scene.stats =
+                serde_json::from_str(line).map_err(|e| perr(format!("stats 解析失败：{e}")))?;
         }
         "blockdef" => {
-            let raw: BlockdefLine = serde_json::from_str(line)
-                .map_err(|e| perr(format!("blockdef 解析失败：{e}")))?;
+            let raw: BlockdefLine =
+                serde_json::from_str(line).map_err(|e| perr(format!("blockdef 解析失败：{e}")))?;
             let handle = raw.handle.0;
             let list = raw
                 .entities
@@ -219,8 +223,8 @@ fn parse_line(
             scene.blocks.insert(handle, list);
         }
         "layout" => {
-            let raw: LayoutLine = serde_json::from_str(line)
-                .map_err(|e| perr(format!("layout 解析失败：{e}")))?;
+            let raw: LayoutLine =
+                serde_json::from_str(line).map_err(|e| perr(format!("layout 解析失败：{e}")))?;
             let entities = raw
                 .entities
                 .into_iter()
@@ -241,8 +245,7 @@ fn parse_line(
 }
 
 fn parse_entity_line(line: &str) -> Result<Entity, String> {
-    let raw: RawEntity =
-        serde_json::from_str(line).map_err(|e| format!("entity 解析失败：{e}"))?;
+    let raw: RawEntity = serde_json::from_str(line).map_err(|e| format!("entity 解析失败：{e}"))?;
     convert_entity(raw)
 }
 
@@ -949,11 +952,9 @@ impl<'de> Deserialize<'de> for ColorRaw {
                 let b = b.and_then(|x| x.0);
                 let c = c.and_then(|x| x.0);
                 Ok(ColorRaw(match (a, b, c) {
-                    (Some(a), Some(b), Some(c)) => Some([
-                        a.min(255) as u8,
-                        b.min(255) as u8,
-                        c.min(255) as u8,
-                    ]),
+                    (Some(a), Some(b), Some(c)) => {
+                        Some([a.min(255) as u8, b.min(255) as u8, c.min(255) as u8])
+                    }
                     _ => None,
                 }))
             }
@@ -1007,10 +1008,12 @@ impl<'de> Deserialize<'de> for PointPair {
                 let a: Option<OptNum> = s.next_element()?;
                 let b: Option<OptNum> = s.next_element()?;
                 while s.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(PointPair(match (a.and_then(|x| x.0), b.and_then(|x| x.0)) {
-                    (Some(x), Some(y)) => Some([x, y]),
-                    _ => None,
-                }))
+                Ok(PointPair(
+                    match (a.and_then(|x| x.0), b.and_then(|x| x.0)) {
+                        (Some(x), Some(y)) => Some([x, y]),
+                        _ => None,
+                    },
+                ))
             }
             fn visit_f64<E: de::Error>(self, _v: f64) -> Result<PointPair, E> {
                 Ok(PointPair(None))
@@ -1363,7 +1366,12 @@ mod tests {
             other => panic!("expected insert, got {other:?}"),
         }
         match &s.entities[1].kind {
-            EntityKind::Hatch { scale, deflines, loops, .. } => {
+            EntityKind::Hatch {
+                scale,
+                deflines,
+                loops,
+                ..
+            } => {
                 assert_eq!(*scale, 0.5);
                 assert_eq!(deflines.len(), 1);
                 assert_eq!(deflines[0].offset, [0.0, 1.0]);

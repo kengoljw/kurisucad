@@ -125,7 +125,10 @@ impl CadviewApp {
         };
         // 进入布局时保留模型空间展平结果供视口绘制；回到模型空间时复用它。
         let (flat, name) = match layout {
-            Some(i) => (flatten::flatten_layout(scene, i), scene.layouts[i].name.clone()),
+            Some(i) => (
+                flatten::flatten_layout(scene, i),
+                scene.layouts[i].name.clone(),
+            ),
             None => (
                 cached_model.unwrap_or_else(|| flatten::flatten(scene)),
                 String::new(),
@@ -200,17 +203,15 @@ impl CadviewApp {
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let items: Vec<(Option<usize>, String)> = std::iter::once((
-                        None,
-                        String::from("模型"),
-                    ))
-                    .chain(
-                        names
-                            .iter()
-                            .enumerate()
-                            .map(|(i, name)| (Some(i), name.clone())),
-                    )
-                    .collect();
+                    let items: Vec<(Option<usize>, String)> =
+                        std::iter::once((None, String::from("模型")))
+                            .chain(
+                                names
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, name)| (Some(i), name.clone())),
+                            )
+                            .collect();
                     let full_w = ui.available_width();
                     if full_w >= 92.0 {
                         ui.label(egui::RichText::new("布局").small().weak());
@@ -219,13 +220,9 @@ impl CadviewApp {
                     let font = egui::TextStyle::Button.resolve(ui.style());
                     let text_w = |s: &str| {
                         ui.fonts_mut(|f| {
-                            f.layout_no_wrap(
-                                s.to_string(),
-                                font.clone(),
-                                ui.visuals().text_color(),
-                            )
-                            .size()
-                            .x
+                            f.layout_no_wrap(s.to_string(), font.clone(), ui.visuals().text_color())
+                                .size()
+                                .x
                         })
                     };
                     let pad = ui.spacing().button_padding.x * 2.0 + 2.0;
@@ -282,11 +279,7 @@ impl CadviewApp {
                                 );
                                 ui.separator();
                                 for (dest, name) in &items {
-                                    let icon = if dest.is_none() {
-                                        "file"
-                                    } else {
-                                        "pages"
-                                    };
+                                    let icon = if dest.is_none() { "file" } else { "pages" };
                                     if icons::menu_item(
                                         ui,
                                         icon,
@@ -379,20 +372,15 @@ impl CadviewApp {
                                         title.clone()
                                     };
                                     let fill = if active {
-                                        ui.visuals()
-                                            .selection
-                                            .bg_fill
-                                            .gamma_multiply(0.22)
+                                        ui.visuals().selection.bg_fill.gamma_multiply(0.22)
                                     } else {
                                         ui.visuals().widgets.inactive.bg_fill
                                     };
                                     let resp = ui.add(
-                                        egui::Button::new(
-                                            egui::RichText::new(label).size(12.0),
-                                        )
-                                        .min_size(egui::vec2(0.0, 20.0))
-                                        .fill(fill)
-                                        .corner_radius(4.0),
+                                        egui::Button::new(egui::RichText::new(label).size(12.0))
+                                            .min_size(egui::vec2(0.0, 20.0))
+                                            .fill(fill)
+                                            .corner_radius(4.0),
                                     );
                                     let resp = if path.is_empty() {
                                         resp.on_hover_text("未命名标签页")
@@ -485,15 +473,8 @@ impl CadviewApp {
                                 }
                             });
                         });
-                    if icons::button(
-                        ui,
-                        "open",
-                        "打开图纸（新标签）  Ctrl+O",
-                        true,
-                        false,
-                        20.0,
-                    )
-                    .clicked()
+                    if icons::button(ui, "open", "打开图纸（新标签）  Ctrl+O", true, false, 20.0)
+                        .clicked()
                     {
                         action = Some(TabAction::New);
                     }
@@ -537,4 +518,3 @@ mod tests {
         assert_eq!(active_after_close(0, 2, 3), 0);
     }
 }
-

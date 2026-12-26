@@ -75,9 +75,10 @@ impl Xform {
 /// 场景世界坐标包围盒（使用 meta.extmin/extmax；侧车已含块展开）。
 pub fn scene_bounds(scene: &Scene) -> ([f64; 2], [f64; 2]) {
     let (min, max) = (scene.meta.extmin, scene.meta.extmax);
-    let invalid = !(min[0].is_finite() && min[1].is_finite() && max[0].is_finite() && max[1].is_finite())
-        || max[0] <= min[0]
-        || max[1] <= min[1];
+    let invalid =
+        !(min[0].is_finite() && min[1].is_finite() && max[0].is_finite() && max[1].is_finite())
+            || max[0] <= min[0]
+            || max[1] <= min[1];
     if invalid {
         return ([0.0, 0.0], [1.0, 1.0]);
     }
@@ -215,7 +216,12 @@ pub fn bulge_points(p1: [f64; 2], p2: [f64; 2], bulge: f64, radius_px: f64) -> V
 }
 
 /// 多段线离散（含凸度、闭合），返回世界坐标折线。
-pub fn polyline_points(closed: bool, pts: &[[f64; 2]], bulges: &[f64], radius_px: f64) -> Vec<[f64; 2]> {
+pub fn polyline_points(
+    closed: bool,
+    pts: &[[f64; 2]],
+    bulges: &[f64],
+    radius_px: f64,
+) -> Vec<[f64; 2]> {
     if pts.is_empty() {
         return Vec::new();
     }
@@ -252,7 +258,11 @@ pub fn entity_polylines_into(e: &Entity, view_scale: f64, out: &mut Vec<Vec<[f64
     out.clear();
     match &e.kind {
         EntityKind::Line { p1, p2 } => out.push(vec![*p1, *p2]),
-        EntityKind::Polyline { closed, pts, bulges } => {
+        EntityKind::Polyline {
+            closed,
+            pts,
+            bulges,
+        } => {
             let pts = polyline_points(*closed, pts, bulges, 0.0);
             if pts.len() >= 2 {
                 out.push(pts);
@@ -274,7 +284,14 @@ pub fn entity_polylines_into(e: &Entity, view_scale: f64, out: &mut Vec<Vec<[f64
             a1,
         } => {
             let r = (major[0] * major[0] + major[1] * major[1]).sqrt();
-            out.push(ellipse_points(*center, *major, *ratio, *a0, *a1, r * view_scale));
+            out.push(ellipse_points(
+                *center,
+                *major,
+                *ratio,
+                *a0,
+                *a1,
+                r * view_scale,
+            ));
         }
         EntityKind::Spline { closed, pts } => {
             if pts.len() < 2 {
@@ -297,9 +314,11 @@ pub fn entity_polylines_into(e: &Entity, view_scale: f64, out: &mut Vec<Vec<[f64
         EntityKind::Hatch { loops, .. } => {
             out.extend(loops.iter().filter(|l| l.len() >= 2).cloned());
         }
-        EntityKind::Point { .. } | EntityKind::Text(_) | EntityKind::MText { .. } | EntityKind::Insert { .. }
-        | EntityKind::Viewport { .. } => {
-        }
+        EntityKind::Point { .. }
+        | EntityKind::Text(_)
+        | EntityKind::MText { .. }
+        | EntityKind::Insert { .. }
+        | EntityKind::Viewport { .. } => {}
     }
 }
 
@@ -315,7 +334,11 @@ pub fn entity_polylines_fixed(e: &Entity) -> Vec<Vec<[f64; 2]>> {
 pub fn entity_polylines_fixed_into(e: &Entity, out: &mut Vec<Vec<[f64; 2]>>) {
     const R_PX: f64 = 103.7; // arc_segments 中整圈约 64 段
     match &e.kind {
-        EntityKind::Polyline { closed, pts, bulges } => {
+        EntityKind::Polyline {
+            closed,
+            pts,
+            bulges,
+        } => {
             out.clear();
             let pts = polyline_points(*closed, pts, bulges, R_PX);
             if pts.len() >= 2 {
@@ -330,7 +353,13 @@ pub fn entity_polylines_fixed_into(e: &Entity, out: &mut Vec<Vec<[f64; 2]>>) {
             out.clear();
             out.push(arc_points(*center, *r, 0.0, TAU, R_PX));
         }
-        EntityKind::Ellipse { center, major, ratio, a0, a1 } => {
+        EntityKind::Ellipse {
+            center,
+            major,
+            ratio,
+            a0,
+            a1,
+        } => {
             out.clear();
             out.push(ellipse_points(*center, *major, *ratio, *a0, *a1, R_PX));
         }
@@ -393,7 +422,9 @@ pub fn linetype_pattern_static(name: &str) -> Option<&'static [f32]> {
         end -= 1;
     }
     let base = &trimmed[..end];
-    if eq_ascii_ci(base, b"CONTINUOUS") || eq_ascii_ci(base, b"CONTINOUS") || eq_ascii_ci(base, b"SOLID")
+    if eq_ascii_ci(base, b"CONTINUOUS")
+        || eq_ascii_ci(base, b"CONTINOUS")
+        || eq_ascii_ci(base, b"SOLID")
     {
         return None;
     }
@@ -644,7 +675,10 @@ mod tests {
                 color: None,
                 linetype: None,
                 lineweight: None,
-                kind: EntityKind::Line { p1: [0.0, 0.0], p2: [1.0, 1.0] },
+                kind: EntityKind::Line {
+                    p1: [0.0, 0.0],
+                    p2: [1.0, 1.0],
+                },
             },
             Entity {
                 handle: 2,
@@ -652,7 +686,10 @@ mod tests {
                 color: None,
                 linetype: None,
                 lineweight: None,
-                kind: EntityKind::Circle { center: [5.0, 5.0], r: 2.0 },
+                kind: EntityKind::Circle {
+                    center: [5.0, 5.0],
+                    r: 2.0,
+                },
             },
             Entity {
                 handle: 3,

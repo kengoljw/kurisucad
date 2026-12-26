@@ -60,7 +60,13 @@ mod imp {
         ) -> Handle;
         fn ConnectNamedPipe(h: Handle, overlapped: *mut c_void) -> i32;
         fn DisconnectNamedPipe(h: Handle) -> i32;
-        fn ReadFile(h: Handle, buf: *mut u8, n: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
+        fn ReadFile(
+            h: Handle,
+            buf: *mut u8,
+            n: u32,
+            read: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
         fn WriteFile(
             h: Handle,
             buf: *const u8,

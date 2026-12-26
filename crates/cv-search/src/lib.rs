@@ -17,10 +17,7 @@ pub fn search(texts: &[Text], query: &str) -> Vec<Hit> {
 }
 
 /// 与 `search` 相同，但接收文本引用迭代器，避免调用方为了搜索克隆整份文字。
-pub fn search_iter<'a>(
-    texts: impl Iterator<Item = &'a Text>,
-    query: &str,
-) -> Vec<Hit> {
+pub fn search_iter<'a>(texts: impl Iterator<Item = &'a Text>, query: &str) -> Vec<Hit> {
     if query.is_empty() {
         return Vec::new();
     }
@@ -51,7 +48,10 @@ pub fn search_iter<'a>(
                 .find(|(_, lo)| *lo >= le)
                 .map(|(o, _)| *o)
                 .unwrap_or(t.text.len());
-            hits.push(Hit { text_index: i, byte_range: (orig_start, orig_end) });
+            hits.push(Hit {
+                text_index: i,
+                byte_range: (orig_start, orig_end),
+            });
             from = le.max(ls + 1);
         }
     }

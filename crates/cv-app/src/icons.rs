@@ -24,10 +24,7 @@ const EXTRA_ICONS: &[(&str, &[&str])] = &[
     ),
     (
         "clock",
-        &[
-            "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0",
-            "M12 7v5l3 2",
-        ],
+        &["M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0", "M12 7v5l3 2"],
     ),
     (
         "printer",
@@ -109,7 +106,6 @@ fn build(paths: &[&str]) -> Option<Geom> {
         idx: buffers.indices,
     })
 }
-
 
 struct Lexer<'a> {
     b: &'a [u8],
@@ -293,10 +289,7 @@ fn parse_path(d: &str, builder: &mut lyon_path::path::Builder) -> bool {
                 }
                 let n: Vec<f32> = nums.into_iter().flatten().collect();
                 let (c2, p) = if needs_six {
-                    (
-                        (o.0 + n[2], o.1 + n[3]),
-                        (o.0 + n[4], o.1 + n[5]),
-                    )
+                    ((o.0 + n[2], o.1 + n[3]), (o.0 + n[4], o.1 + n[5]))
                 } else {
                     ((o.0 + n[0], o.1 + n[1]), (o.0 + n[2], o.1 + n[3]))
                 };
@@ -309,11 +302,7 @@ fn parse_path(d: &str, builder: &mut lyon_path::path::Builder) -> bool {
                     }
                 };
                 ensure_open(builder, &mut open, cur);
-                builder.cubic_bezier_to(
-                    point(c1.0, c1.1),
-                    point(c2.0, c2.1),
-                    point(p.0, p.1),
-                );
+                builder.cubic_bezier_to(point(c1.0, c1.1), point(c2.0, c2.1), point(p.0, p.1));
                 last_ctrl = Some(c2);
                 cur = p;
                 any = true;
@@ -455,10 +444,7 @@ fn arc_to(
     let map = |x: f32, y: f32| -> (f32, f32) {
         let xr = x * rx;
         let yr = y * ry;
-        (
-            cx + cos_p * xr - sin_p * yr,
-            cy + sin_p * xr + cos_p * yr,
-        )
+        (cx + cos_p * xr - sin_p * yr, cy + sin_p * xr + cos_p * yr)
     };
     let mut t = theta1;
     for _ in 0..segs {
@@ -476,7 +462,6 @@ fn arc_to(
         t = t2;
     }
 }
-
 
 pub fn paint(painter: &egui::Painter, rect: egui::Rect, name: &str, color: egui::Color32) -> bool {
     let Some(g) = cache().get(name) else {
@@ -508,7 +493,14 @@ pub fn button(
     active: bool,
     size: f32,
 ) -> egui::Response {
-    button_selected(ui, name, tip, enabled, if active { Some(true) } else { None }, size)
+    button_selected(
+        ui,
+        name,
+        tip,
+        enabled,
+        if active { Some(true) } else { None },
+        size,
+    )
 }
 
 pub fn button_selected(
@@ -530,14 +522,14 @@ pub fn button_selected(
     let on = active.unwrap_or(false);
     let radius = 5.0;
     if on {
-        ui.painter()
-            .rect_filled(rect.shrink(1.0), radius, visuals.selection.bg_fill.gamma_multiply(0.30));
-    } else if enabled && resp.hovered() {
         ui.painter().rect_filled(
             rect.shrink(1.0),
             radius,
-            visuals.widgets.hovered.bg_fill,
+            visuals.selection.bg_fill.gamma_multiply(0.30),
         );
+    } else if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect.shrink(1.0), radius, visuals.widgets.hovered.bg_fill);
     }
 
     let color = if !enabled {
@@ -550,9 +542,7 @@ pub fn button_selected(
     paint(ui.painter(), rect.shrink(size * 0.17), name, color);
 
     let label = if tip.is_empty() { name } else { tip };
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
-    });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     if enabled {
         resp.on_hover_text(tip)
     } else if tip.is_empty() {
@@ -571,10 +561,7 @@ pub fn menu_button<R>(
     size: f32,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(size, size),
-        egui::Sense::click(),
-    );
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
     let visuals = ui.visuals().clone();
     let popup_id = egui::Popup::default_response_id(&resp);
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
@@ -586,11 +573,8 @@ pub fn menu_button<R>(
             visuals.selection.bg_fill.gamma_multiply(0.30),
         );
     } else if resp.hovered() {
-        ui.painter().rect_filled(
-            rect.shrink(1.0),
-            radius,
-            visuals.widgets.hovered.bg_fill,
-        );
+        ui.painter()
+            .rect_filled(rect.shrink(1.0), radius, visuals.widgets.hovered.bg_fill);
     }
     let color = if open {
         visuals.selection.bg_fill
@@ -600,13 +584,9 @@ pub fn menu_button<R>(
     paint(ui.painter(), rect.shrink(size * 0.17), name, color);
 
     let label = if tip.is_empty() { name } else { tip };
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, label)
-    });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let resp = if open { resp } else { resp.on_hover_text(tip) };
-    egui::Popup::menu(&resp)
-        .show(add_contents)
-        .map(|r| r.inner)
+    egui::Popup::menu(&resp).show(add_contents).map(|r| r.inner)
 }
 
 pub fn menu_item(
@@ -623,8 +603,11 @@ pub fn menu_item(
         visual.text_color()
     };
     let font = egui::FontId::proportional(13.0);
-    let text_w = ui
-        .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), text_color).size().x);
+    let text_w = ui.fonts_mut(|f| {
+        f.layout_no_wrap(text.to_owned(), font.clone(), text_color)
+            .size()
+            .x
+    });
     let size = egui::vec2((text_w + 62.0).max(150.0), 24.0);
     let sense = if enabled {
         egui::Sense::click()
@@ -634,7 +617,11 @@ pub fn menu_item(
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let p = ui.painter();
     if enabled && resp.hovered() {
-        p.rect_filled(rect.shrink2(egui::vec2(2.0, 1.0)), 4.0, visual.widgets.hovered.bg_fill);
+        p.rect_filled(
+            rect.shrink2(egui::vec2(2.0, 1.0)),
+            4.0,
+            visual.widgets.hovered.bg_fill,
+        );
     } else if selected {
         p.rect_filled(
             rect.shrink2(egui::vec2(2.0, 1.0)),
@@ -666,9 +653,7 @@ pub fn menu_item(
         );
         paint(p, check, "check", visual.selection.bg_fill);
     }
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, enabled, text)
-    });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
     resp
 }
 

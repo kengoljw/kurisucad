@@ -1,7 +1,7 @@
 //! 拾取、吸附、测量标注与文字标注：画布交互的纯计算与绘制辅助。
 
-use cv_flatten as flatten;
 use cv_core::{Scene, View};
+use cv_flatten as flatten;
 use eframe::egui::{self, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 use std::f64::consts::TAU;
 
@@ -349,8 +349,7 @@ pub fn pick_candidates(
         }
     });
     out.sort_by(|a, b| {
-        a.d2
-            .total_cmp(&b.d2)
+        a.d2.total_cmp(&b.d2)
             .then_with(|| a.prio.cmp(&b.prio))
             .then_with(|| a.sel.kind.cmp(&b.sel.kind))
             .then_with(|| a.sel.index.cmp(&b.sel.index))
@@ -482,7 +481,10 @@ pub fn selection_bbox(flat: &flatten::FlatScene, sel: Selection) -> Option<[f64;
     match sel.kind {
         0 => flat.polylines.get(sel.index).map(|pl| pl.bbox),
         1 => flat.texts.get(sel.index).map(|ft| ft.bbox),
-        2 => flat.points.get(sel.index).map(|pt| [pt.at[0], pt.at[1], pt.at[0], pt.at[1]]),
+        2 => flat
+            .points
+            .get(sel.index)
+            .map(|pt| [pt.at[0], pt.at[1], pt.at[0], pt.at[1]]),
         3 => flat.fills.get(sel.index).map(|f| f.bbox),
         _ => None,
     }
@@ -523,7 +525,8 @@ pub fn draw_selection(
                     && r.height() < 900.0
                     && r.width() * r.height() < clip.width() * clip.height() * 0.45;
                 if wash_ok {
-                    let wash = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46);
+                    let wash =
+                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 46);
                     painter.rect_filled(r.expand(3.0), 2.0, wash);
                 }
                 painter.rect_stroke(
@@ -553,7 +556,12 @@ pub fn draw_selection(
             if let Some(pt) = flat.points.get(sel.index) {
                 let p = world_to_pos(center, view, pt.at);
                 let ring = Rect::from_center_size(p, Vec2::splat(15.0));
-                painter.rect_stroke(ring, 2.0, Stroke::new(5.0, casing), egui::StrokeKind::Middle);
+                painter.rect_stroke(
+                    ring,
+                    2.0,
+                    Stroke::new(5.0, casing),
+                    egui::StrokeKind::Middle,
+                );
                 painter.rect_stroke(ring, 2.0, stroke, egui::StrokeKind::Middle);
                 let cross = [
                     [p - Vec2::new(13.0, 0.0), p + Vec2::new(13.0, 0.0)],
@@ -571,14 +579,13 @@ pub fn draw_selection(
                 let b = bbox_screen(center, view, fill.bbox);
                 let clip = painter.clip_rect();
                 if b.width() * b.height() < clip.width() * clip.height() * 0.45 {
-                    let wash = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 34);
+                    let wash =
+                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 34);
                     painter.rect_filled(b, 0.0, wash);
                 }
                 for lp in &fill.loops {
-                    let pts: Vec<Pos2> = lp
-                        .iter()
-                        .map(|p| world_to_pos(center, view, *p))
-                        .collect();
+                    let pts: Vec<Pos2> =
+                        lp.iter().map(|p| world_to_pos(center, view, *p)).collect();
                     draw_highlight_line(painter, pts, true);
                 }
                 sel_bbox = Some(b);
@@ -590,7 +597,10 @@ pub fn draw_selection(
         painter.rect_stroke(
             rect.expand(4.0),
             2.0,
-            Stroke::new(1.2, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 190)),
+            Stroke::new(
+                1.2,
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 190),
+            ),
             egui::StrokeKind::Middle,
         );
         if let Some(text) = label {
@@ -705,14 +715,8 @@ pub fn draw_annotations(
                     painter.add(egui::Shape::line(ring, line_stroke));
                 }
                 let k = 6.0;
-                painter.line_segment(
-                    [cpos - Vec2::new(k, 0.0), cpos + Vec2::new(k, 0.0)],
-                    thin,
-                );
-                painter.line_segment(
-                    [cpos - Vec2::new(0.0, k), cpos + Vec2::new(0.0, k)],
-                    thin,
-                );
+                painter.line_segment([cpos - Vec2::new(k, 0.0), cpos + Vec2::new(k, 0.0)], thin);
+                painter.line_segment([cpos - Vec2::new(0.0, k), cpos + Vec2::new(0.0, k)], thin);
                 for p in &pts {
                     painter.circle_filled(*p, 2.2, color);
                 }
@@ -800,8 +804,12 @@ mod tests {
         let cands = pick_candidates(&flat, [50.0, 0.02], 0.5, &|_| true);
         assert!(cands.len() >= 2);
         // 最近的是点，其次是线，但都出现在重叠菜单里
-        assert!(cands.iter().any(|c| c.sel.kind == 0 && c.sel.handle == 0x10));
-        assert!(cands.iter().any(|c| c.sel.kind == 2 && c.sel.handle == 0x12));
+        assert!(cands
+            .iter()
+            .any(|c| c.sel.kind == 0 && c.sel.handle == 0x10));
+        assert!(cands
+            .iter()
+            .any(|c| c.sel.kind == 2 && c.sel.handle == 0x12));
         // 隐藏图层排除
         let hidden = pick_candidates(&flat, [50.0, 0.02], 0.5, &|l| l != 3);
         assert!(!hidden.iter().any(|c| c.sel.kind == 0));
@@ -811,11 +819,7 @@ mod tests {
     fn builds_measurement_annotations() {
         let dist = make_measurement(1, &[[0.0, 0.0], [3.0, 4.0]]).unwrap();
         assert!(dist.text.contains("5.000"));
-        let area = make_measurement(
-            2,
-            &[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
-        )
-        .unwrap();
+        let area = make_measurement(2, &[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]).unwrap();
         assert!(area.text.contains("面积 4.000"));
         let angle = make_measurement(3, &[[1.0, 0.0], [0.0, 0.0], [0.0, 1.0]]).unwrap();
         assert!(angle.text.contains("90.00"));

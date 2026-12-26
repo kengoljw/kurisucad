@@ -2,7 +2,6 @@
 //! Win11 22H2+ 用 DWMWA_CAPTION_COLOR 改色，老系统调用失败保持系统默认。
 //! 枚举本进程顶层可见窗口取 HWND（eframe 未暴露句柄）。
 
-
 /// 给窗口栏上色；Win11 用 DWMWA_CAPTION_COLOR，老系统保持默认；返回是否成功。
 #[cfg(target_os = "windows")]
 pub fn tint(fill: (u8, u8, u8), text: (u8, u8, u8)) -> bool {
@@ -41,7 +40,11 @@ pub fn sample_pixel(x: i32, y: i32) -> Option<(u8, u8, u8)> {
         if v == 0xFFFF_FFFF {
             return None;
         }
-        Some(((v & 0xff) as u8, ((v >> 8) & 0xff) as u8, ((v >> 16) & 0xff) as u8))
+        Some((
+            (v & 0xff) as u8,
+            ((v >> 8) & 0xff) as u8,
+            ((v >> 16) & 0xff) as u8,
+        ))
     }
 }
 
@@ -129,12 +132,8 @@ mod imp {
             value: *const c_void,
             size: u32,
         ) -> i32;
-        pub fn DwmGetWindowAttribute(
-            hwnd: Handle,
-            attr: u32,
-            value: *mut c_void,
-            size: u32,
-        ) -> i32;
+        pub fn DwmGetWindowAttribute(hwnd: Handle, attr: u32, value: *mut c_void, size: u32)
+            -> i32;
     }
 
     pub const GW_OWNER: u32 = 4;

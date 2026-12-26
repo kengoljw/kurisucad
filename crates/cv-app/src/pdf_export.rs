@@ -21,17 +21,37 @@ pub(crate) struct PaperPreset {
 
 /// ISO 216 A 系标准图幅（长边 × 短边，mm）。
 pub(crate) const PAPERS: &[PaperPreset] = &[
-    PaperPreset { name: "A0", long_mm: 1189.0, short_mm: 841.0 },
-    PaperPreset { name: "A1", long_mm: 841.0, short_mm: 594.0 },
-    PaperPreset { name: "A2", long_mm: 594.0, short_mm: 420.0 },
-    PaperPreset { name: "A3", long_mm: 420.0, short_mm: 297.0 },
-    PaperPreset { name: "A4", long_mm: 297.0, short_mm: 210.0 },
+    PaperPreset {
+        name: "A0",
+        long_mm: 1189.0,
+        short_mm: 841.0,
+    },
+    PaperPreset {
+        name: "A1",
+        long_mm: 841.0,
+        short_mm: 594.0,
+    },
+    PaperPreset {
+        name: "A2",
+        long_mm: 594.0,
+        short_mm: 420.0,
+    },
+    PaperPreset {
+        name: "A3",
+        long_mm: 420.0,
+        short_mm: 297.0,
+    },
+    PaperPreset {
+        name: "A4",
+        long_mm: 297.0,
+        short_mm: 210.0,
+    },
 ];
 
 /// 工程制图常用标准比例尺分母（1:N）。
 pub(crate) const STANDARD_SCALES: &[f64] = &[
-    1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 30.0, 50.0, 75.0, 100.0, 150.0, 200.0, 250.0, 300.0,
-    500.0, 1000.0, 2000.0, 5000.0,
+    1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 30.0, 50.0, 75.0, 100.0, 150.0, 200.0, 250.0, 300.0, 500.0,
+    1000.0, 2000.0, 5000.0,
 ];
 
 pub(crate) fn paper_dims_mm(idx: usize, landscape: bool) -> (f32, f32) {
@@ -138,14 +158,17 @@ pub(crate) fn recommend_fit(win_w: f64, win_h: f64) -> (usize, bool, Option<f64>
             let area = pw as f64 * ph as f64;
             for &d in STANDARD_SCALES {
                 if win_w / d <= pw as f64 + 1e-6 && win_h / d <= ph as f64 + 1e-6 {
-                    let penalty = if landscape == prefer_landscape { 0.0 } else { 0.5 };
+                    let penalty = if landscape == prefer_landscape {
+                        0.0
+                    } else {
+                        0.5
+                    };
                     let better = match best {
                         None => true,
                         Some((ba, bd, bp, _, _)) => {
                             area < ba - 1e-6
                                 || ((area - ba).abs() <= 1e-6
-                                    && (d < bd - 1e-6
-                                        || ((d - bd).abs() <= 1e-6 && penalty < bp)))
+                                    && (d < bd - 1e-6 || ((d - bd).abs() <= 1e-6 && penalty < bp)))
                         }
                     };
                     if better {
@@ -163,7 +186,12 @@ pub(crate) fn recommend_fit(win_w: f64, win_h: f64) -> (usize, bool, Option<f64>
 }
 
 /// 当前视图屏幕世界窗口换算（用于辅助显示与"使用当前视图范围"）。
-pub(crate) fn view_world_box(center: [f64; 2], scale: f64, w_px: f32, h_px: f32) -> Option<[f64; 4]> {
+pub(crate) fn view_world_box(
+    center: [f64; 2],
+    scale: f64,
+    w_px: f32,
+    h_px: f32,
+) -> Option<[f64; 4]> {
     if !(scale > 0.0) || !scale.is_finite() || w_px <= 1.0 || h_px <= 1.0 {
         return None;
     }

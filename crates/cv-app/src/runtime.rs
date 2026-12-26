@@ -183,11 +183,7 @@ impl Runtime {
         } else {
             self.log_file.clone()
         };
-        if let Ok(mut f) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
             let _ = f.write_all(line.as_bytes());
         }
     }

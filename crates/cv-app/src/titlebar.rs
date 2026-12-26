@@ -27,7 +27,13 @@ mod imp {
     extern "system" {
         pub fn SetWindowLongPtrW(hwnd: Handle, index: i32, value: isize) -> isize;
         pub fn GetWindowLongPtrW(hwnd: Handle, index: i32) -> isize;
-        pub fn CallWindowProcW(prev: WndProc, hwnd: Handle, msg: u32, wp: usize, lp: isize) -> isize;
+        pub fn CallWindowProcW(
+            prev: WndProc,
+            hwnd: Handle,
+            msg: u32,
+            wp: usize,
+            lp: isize,
+        ) -> isize;
         pub fn GetCursorPos(p: *mut [i32; 2]) -> i32;
         pub fn ClientToScreen(hwnd: Handle, p: *mut [i32; 2]) -> i32;
         pub fn SetCapture(hwnd: Handle) -> Handle;
@@ -54,7 +60,6 @@ mod imp {
         pub fn DragQueryFileW(hdrop: Handle, file: u32, buf: *mut u16, cch: u32) -> u32;
         pub fn DragFinish(hdrop: Handle);
     }
-
 
     /// `WM_NCCALCSIZE`（wParam = TRUE）的 lParam。
     #[repr(C)]
@@ -149,11 +154,7 @@ pub fn enable_custom_frame(ctx: &eframe::egui::Context) -> bool {
         // 拖文件进来用原生 WM_DROPFILES（winit OLE 拖放在悬停时持续要求重绘）
         imp::DragAcceptFiles(hwnd, 1);
         // 先换窗口过程再改样式，后续 winit 改样式时 WM_STYLECHANGING 才能被钩子拦到。
-        let prev = imp::SetWindowLongPtrW(
-            hwnd,
-            imp::GWLP_WNDPROC,
-            wnd_hook as *const () as isize,
-        );
+        let prev = imp::SetWindowLongPtrW(hwnd, imp::GWLP_WNDPROC, wnd_hook as *const () as isize);
         PREV_PROC = std::mem::transmute::<isize, Option<imp::WndProc>>(prev);
 
         // 补回缩放/Aero Snap 需要的样式，同时清掉 WS_CAPTION。
@@ -187,13 +188,7 @@ unsafe fn forward(hwnd: imp::Handle, msg: u32, wp: usize, lp: isize) -> isize {
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn resize_to(
-    hwnd: imp::Handle,
-    edge: isize,
-    r: [i32; 4],
-    start: [i32; 2],
-    cur: [i32; 2],
-) {
+unsafe fn resize_to(hwnd: imp::Handle, edge: isize, r: [i32; 4], start: [i32; 2], cur: [i32; 2]) {
     const MIN_W: i32 = 420;
     const MIN_H: i32 = 320;
     let dx = cur[0] - start[0];
@@ -228,12 +223,7 @@ unsafe fn resize_to(
 
 #[cfg(target_os = "windows")]
 #[allow(static_mut_refs)]
-unsafe extern "system" fn wnd_hook(
-    hwnd: imp::Handle,
-    msg: u32,
-    wp: usize,
-    lp: isize,
-) -> isize {
+unsafe extern "system" fn wnd_hook(hwnd: imp::Handle, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
         // 客户区永远铺满窗口本身：统一用窗口矩形，最大化动画/对话框抢焦点时客户区不会比窗口大导致标题栏被顶出屏幕。
         imp::WM_GETMINMAXINFO if lp != 0 => {
@@ -361,7 +351,6 @@ unsafe extern "system" fn wnd_hook(
         _ => forward(hwnd, msg, wp, lp),
     }
 }
-
 
 #[cfg(target_os = "windows")]
 unsafe fn drop_files_from_hdrop(hdrop: imp::Handle) -> Vec<PathBuf> {

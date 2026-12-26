@@ -104,22 +104,10 @@ pub(crate) fn file_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
         cmd = Some(Cmd::Reload);
     }
     ui.separator();
-    if mi(
-        ui,
-        "close",
-        "关闭当前标签页  Ctrl+W",
-        false,
-        st.has_tabs,
-    ) {
+    if mi(ui, "close", "关闭当前标签页  Ctrl+W", false, st.has_tabs) {
         cmd = Some(Cmd::CloseTab);
     }
-    if mi(
-        ui,
-        "clear",
-        "关闭其它标签页",
-        false,
-        st.tab_count > 1,
-    ) {
+    if mi(ui, "clear", "关闭其它标签页", false, st.tab_count > 1) {
         cmd = Some(Cmd::CloseOtherTabs);
     }
     if mi(ui, "close", "关闭全部标签页", false, st.has_tabs) {
@@ -143,23 +131,11 @@ pub(crate) fn view_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
     if mi(ui, "zoom_out", "缩小  Ctrl+-", false, st.has_scene) {
         cmd = Some(Cmd::ZoomOut);
     }
-    if mi(
-        ui,
-        "fit_page",
-        "切换全屏  F11",
-        st.fullscreen,
-        true,
-    ) {
+    if mi(ui, "fit_page", "切换全屏  F11", st.fullscreen, true) {
         cmd = Some(Cmd::Fullscreen);
     }
     ui.separator();
-    if mi(
-        ui,
-        "sidebar",
-        "图层面板",
-        st.show_layers,
-        true,
-    ) {
+    if mi(ui, "sidebar", "图层面板", st.show_layers, true) {
         cmd = Some(Cmd::ToggleLayers);
     }
     if mi(ui, "list", "图纸信息面板", st.show_info, true) {
@@ -176,13 +152,7 @@ pub(crate) fn view_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
     }
     ui.separator();
     section(ui, "图层显示样式");
-    if mi(
-        ui,
-        "eye",
-        "标准式样：灰显其他图层",
-        st.gray_mode,
-        true,
-    ) {
+    if mi(ui, "eye", "标准式样：灰显其他图层", st.gray_mode, true) {
         cmd = Some(Cmd::ToggleGray);
     }
     if mi(ui, "clear", "恢复全部图层原色", false, true) {
@@ -193,13 +163,7 @@ pub(crate) fn view_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
 
 pub(crate) fn tools_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
     let mut cmd = None;
-    if mi(
-        ui,
-        "mode_hand",
-        "手型平移  H",
-        st.hand_tool,
-        st.has_scene,
-    ) {
+    if mi(ui, "mode_hand", "手型平移  H", st.hand_tool, st.has_scene) {
         cmd = Some(Cmd::HandTool);
     }
     if mi(
@@ -256,13 +220,7 @@ pub(crate) fn tools_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
     ) {
         cmd = Some(Cmd::TextNote);
     }
-    if mi(
-        ui,
-        "clear",
-        "清除全部标注",
-        false,
-        st.has_annotations,
-    ) {
+    if mi(ui, "clear", "清除全部标注", false, st.has_annotations) {
         cmd = Some(Cmd::ClearAnnotations);
     }
     if mi(
@@ -285,13 +243,7 @@ pub(crate) fn tools_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
         cmd = Some(Cmd::NextHit);
     }
     ui.separator();
-    if mi(
-        ui,
-        "copy",
-        "复制光标坐标",
-        false,
-        st.has_cursor,
-    ) {
+    if mi(ui, "copy", "复制光标坐标", false, st.has_cursor) {
         cmd = Some(Cmd::CopyCursor);
     }
     cmd
@@ -318,10 +270,22 @@ pub(crate) fn export_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
         cmd = Some(Cmd::ExportViewPdf);
     }
     ui.separator();
-    if mi(ui, "photo", "导出 PNG（当前模型/布局）…", false, st.can_export) {
+    if mi(
+        ui,
+        "photo",
+        "导出 PNG（当前模型/布局）…",
+        false,
+        st.can_export,
+    ) {
         cmd = Some(Cmd::ExportPng);
     }
-    if mi(ui, "file", "导出 SVG（当前模型/布局）…", false, st.can_export) {
+    if mi(
+        ui,
+        "file",
+        "导出 SVG（当前模型/布局）…",
+        false,
+        st.can_export,
+    ) {
         cmd = Some(Cmd::ExportSvg);
     }
     if mi(
@@ -378,13 +342,7 @@ pub(crate) fn canvas_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
         ui.separator();
     }
     section(ui, "模式");
-    if mi(
-        ui,
-        "mode_hand",
-        "手型平移  H",
-        st.hand_tool,
-        st.has_scene,
-    ) {
+    if mi(ui, "mode_hand", "手型平移  H", st.hand_tool, st.has_scene) {
         cmd = Some(Cmd::HandTool);
     }
     if mi(
@@ -441,13 +399,7 @@ pub(crate) fn canvas_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
     ) {
         cmd = Some(Cmd::TextNote);
     }
-    if mi(
-        ui,
-        "clear",
-        "清除全部标注",
-        false,
-        st.has_annotations,
-    ) {
+    if mi(ui, "clear", "清除全部标注", false, st.has_annotations) {
         cmd = Some(Cmd::ClearAnnotations);
     }
     if mi(
@@ -516,13 +468,7 @@ pub(crate) fn canvas_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
     ) {
         cmd = Some(Cmd::Reload);
     }
-    if mi(
-        ui,
-        "close",
-        "关闭当前标签页  Ctrl+W",
-        false,
-        st.has_tabs,
-    ) {
+    if mi(ui, "close", "关闭当前标签页  Ctrl+W", false, st.has_tabs) {
         cmd = Some(Cmd::CloseTab);
     }
     ui.separator();

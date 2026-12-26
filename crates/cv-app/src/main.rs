@@ -16,17 +16,17 @@ mod icons;
 #[allow(dead_code)]
 mod icons_data;
 use cv_flatten as flatten;
+mod commands;
 mod instance;
+mod markup;
+mod pdf_export;
 mod runtime;
+mod tabs;
 mod theme;
 #[allow(dead_code)]
 mod titlebar;
 #[allow(dead_code)]
 mod winbar;
-mod commands;
-mod pdf_export;
-mod markup;
-mod tabs;
 
 use commands::Cmd;
 use cv_core::{Scene, Text, View};
@@ -42,7 +42,6 @@ const ICON_BTN: f32 = 24.0;
 const RENDER_TILE_PX: f64 = 384.0;
 const POLY_TILE_QUOTA: usize = 250;
 const TEXT_TILE_QUOTA: usize = 100;
-
 
 fn main() -> eframe::Result<()> {
     let initial_file = std::env::args()
@@ -156,10 +155,7 @@ fn app_icon() -> Option<egui::IconData> {
 
 fn load_icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     let (rgba, w, h) = icon_rgba()?;
-    let color = egui::ColorImage::from_rgba_unmultiplied(
-        [*w as usize, *h as usize],
-        rgba,
-    );
+    let color = egui::ColorImage::from_rgba_unmultiplied([*w as usize, *h as usize], rgba);
     Some(ctx.load_texture("app_icon", color, egui::TextureOptions::LINEAR))
 }
 
@@ -184,11 +180,7 @@ struct FrameCache {
     points_truncated: bool,
 }
 
-fn hash_layers(
-    visible: &[bool],
-    overrides: &[Option<[u8; 3]>],
-    gray_mode: bool,
-) -> u64 {
+fn hash_layers(visible: &[bool], overrides: &[Option<[u8; 3]>], gray_mode: bool) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     visible.hash(&mut h);
     overrides.hash(&mut h);
@@ -661,7 +653,13 @@ impl CadviewApp {
         if let Some(lname) = &layout {
             let safe: String = lname
                 .chars()
-                .map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c })
+                .map(|c| {
+                    if "\\/:*?\"<>|".contains(c) || c.is_control() {
+                        '_'
+                    } else {
+                        c
+                    }
+                })
                 .collect();
             if !safe.trim().is_empty() {
                 stem.push('-');
@@ -718,8 +716,7 @@ impl CadviewApp {
                 .as_ref()
                 .map(|p| format!(" · {} {}", p.view_label, p.desc))
                 .unwrap_or_default();
-            self.tabs[i].status =
-                format!("正在导出{} {} {fmt}{extra}…", space, out.display());
+            self.tabs[i].status = format!("正在导出{} {} {fmt}{extra}…", space, out.display());
         }
         let (tx, rx) = channel();
         self.export_rx = Some(rx);
@@ -790,10 +787,7 @@ impl CadviewApp {
 
     /// 从对话框发起当前视图/窗口 PDF 导出：异步弹保存对话框，确定后走侧车。
     fn start_view_pdf_export(&mut self, spec: PdfWindowSpec, ctx: &egui::Context) {
-        if self.exporting
-            || self.export_dialog_rx.is_some()
-            || self.view_pdf_dialog_rx.is_some()
-        {
+        if self.exporting || self.export_dialog_rx.is_some() || self.view_pdf_dialog_rx.is_some() {
             return;
         }
         if cv_engine::locate_sidecar().is_none() {
@@ -820,7 +814,13 @@ impl CadviewApp {
         if let Some(lname) = &layout {
             let safe: String = lname
                 .chars()
-                .map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c })
+                .map(|c| {
+                    if "\\/:*?\"<>|".contains(c) || c.is_control() {
+                        '_'
+                    } else {
+                        c
+                    }
+                })
                 .collect();
             if !safe.trim().is_empty() {
                 stem.push('-');
@@ -862,8 +862,7 @@ impl CadviewApp {
             if let Some(doc) = self.tabs.get(active) {
                 if doc.pick_menu.is_none() {
                     if let Some(sel) = doc.selected {
-                        if let (Some(scene), Some(flat)) = (doc.scene.as_ref(), doc.flat.as_ref())
-                        {
+                        if let (Some(scene), Some(flat)) = (doc.scene.as_ref(), doc.flat.as_ref()) {
                             let canvas = self.canvas_rect;
                             if canvas.width() > 1.0 && canvas.height() > 1.0 {
                                 let lname = scene
@@ -878,10 +877,7 @@ impl CadviewApp {
                                         let s = doc.view.world_to_screen(p);
                                         canvas.center() + Vec2::new(s[0], s[1])
                                     };
-                                    Rect::from_two_pos(
-                                        to_pos([b[0], b[1]]),
-                                        to_pos([b[2], b[3]]),
-                                    )
+                                    Rect::from_two_pos(to_pos([b[0], b[1]]), to_pos([b[2], b[3]]))
                                 });
                                 let mut pos = canvas.left_top() + egui::vec2(12.0, 12.0);
                                 if let Some(r) = sel_rect {
@@ -954,22 +950,19 @@ impl CadviewApp {
         if !self.view_pdf_open {
             return;
         }
-        let current_box = self
-            .active()
-            .and_then(|d| {
-                pdf_export::view_world_box(
-                    d.view.center,
-                    d.view.scale,
-                    self.canvas_rect.width(),
-                    self.canvas_rect.height(),
-                )
-            });
+        let current_box = self.active().and_then(|d| {
+            pdf_export::view_world_box(
+                d.view.center,
+                d.view.scale,
+                self.canvas_rect.width(),
+                self.canvas_rect.height(),
+            )
+        });
         let has_scene = self
             .active()
             .map_or(false, |d| d.scene.is_some() && !d.loading);
-        let busy = self.exporting
-            || self.export_dialog_rx.is_some()
-            || self.view_pdf_dialog_rx.is_some();
+        let busy =
+            self.exporting || self.export_dialog_rx.is_some() || self.view_pdf_dialog_rx.is_some();
         let mut open = self.view_pdf_open;
         let mut scope = self.view_pdf_scope;
         let mut paper_idx = self.view_pdf_paper.min(pdf_export::PAPERS.len() - 1);
@@ -1251,9 +1244,8 @@ impl CadviewApp {
                 doc.note_at = None;
                 doc.note_input.clear();
                 doc.pick_menu = None;
-                doc.status = String::from(
-                    "在画布上拖动框选 PDF 导出窗口（松开确定，Esc / 右键取消）",
-                );
+                doc.status =
+                    String::from("在画布上拖动框选 PDF 导出窗口（松开确定，Esc / 右键取消）");
             }
         } else if let Some(spec) = export_spec {
             self.view_pdf_open = false;
@@ -1401,11 +1393,7 @@ impl CadviewApp {
                     let loaded_path = msg.path.clone();
                     tab.layers_visible = {
                         let mut v: Vec<bool> =
-                            scene
-                                .layers
-                                .iter()
-                                .map(|l| !l.frozen && !l.off)
-                                .collect();
+                            scene.layers.iter().map(|l| !l.frozen && !l.off).collect();
                         if v.is_empty() {
                             v.push(true);
                         }
@@ -1453,7 +1441,12 @@ impl CadviewApp {
                         st.push_str(&format!(" · {layout_count} 个布局"));
                     }
                     if let Some(li) = initial_layout {
-                        if let Some(name) = tab.scene.as_ref().and_then(|s| s.layouts.get(li)).map(|l| l.name.clone()) {
+                        if let Some(name) = tab
+                            .scene
+                            .as_ref()
+                            .and_then(|s| s.layouts.get(li))
+                            .map(|l| l.name.clone())
+                        {
                             st.push_str(&format!("（默认显示布局「{name}」）"));
                         }
                     }
@@ -1477,7 +1470,8 @@ impl CadviewApp {
                     self.recent = self.rt.add_recent(&loaded_path);
                 }
                 Err(e) => {
-                    self.rt.log(&format!("解析失败 {}: {e}", msg.path.display()));
+                    self.rt
+                        .log(&format!("解析失败 {}: {e}", msg.path.display()));
                     self.tabs[i].error = Some(e);
                     self.tabs[i].status = String::from("加载失败");
                 }
@@ -1501,7 +1495,8 @@ impl CadviewApp {
                             self.tabs[i].status = String::from("导出失败");
                             self.tabs[i].error = Some(e.clone());
                         }
-                        self.rt.log(&format!("导出失败 {}: {e}", msg.path.display()));
+                        self.rt
+                            .log(&format!("导出失败 {}: {e}", msg.path.display()));
                     }
                 }
             }
@@ -1515,10 +1510,9 @@ impl CadviewApp {
             return;
         };
         let hits = match &doc.flat {
-            Some(flat) => cv_search::search_iter(
-                flat.texts.iter().map(|ft| &ft.text),
-                &doc.search_query,
-            ),
+            Some(flat) => {
+                cv_search::search_iter(flat.texts.iter().map(|ft| &ft.text), &doc.search_query)
+            }
             None => Vec::new(),
         };
         doc.search_hit_set.clear();
@@ -1644,7 +1638,8 @@ impl CadviewApp {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         ui.close();
                     }
-                    if icons::menu_item(ui, "fit_page", "切换全屏  F11", false, true).clicked() {
+                    if icons::menu_item(ui, "fit_page", "切换全屏  F11", false, true).clicked()
+                    {
                         toggle_fullscreen = true;
                         ui.close();
                     }
@@ -1669,9 +1664,7 @@ impl CadviewApp {
                         egui::vec2(btn_w, h),
                     );
                     let id = ui.scope_id().with(("winbtn", i));
-                    let resp = ui
-                        .interact(r, id, egui::Sense::click())
-                        .on_hover_text(tip);
+                    let resp = ui.interact(r, id, egui::Sense::click()).on_hover_text(tip);
                     let hovered = resp.hovered();
                     if hovered {
                         let fill = if i == 2 {
@@ -1691,10 +1684,8 @@ impl CadviewApp {
                         ui.visuals().text_color()
                     };
                     // 固定 16×16 图标区域，避免按钮较窄时单线的最小化图标被缩成不足 1px 而看不见
-                    let icon_rect = egui::Rect::from_center_size(
-                        r.center(),
-                        egui::vec2(16.0, 16.0),
-                    );
+                    let icon_rect =
+                        egui::Rect::from_center_size(r.center(), egui::vec2(16.0, 16.0));
                     icons::paint(ui.painter(), icon_rect, name, color);
                     if resp.clicked() {
                         match i {
@@ -1720,10 +1711,7 @@ fn load_scene(path: &Path) -> Result<(Scene, flatten::FlatScene, Option<[f64; 4]
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = std::env::temp_dir().join(format!(
-        "cadview-{}-{nanos:x}",
-        std::process::id()
-    ));
+    let tmp = std::env::temp_dir().join(format!("cadview-{}-{nanos:x}", std::process::id()));
     std::fs::create_dir_all(&tmp).map_err(|e| format!("创建临时目录失败：{e}"))?;
     let out = tmp.join("scene.ndjson");
     let _ = std::fs::remove_file(&out);
@@ -1780,10 +1768,7 @@ fn adapt_color(rgb: [u8; 3], dark: bool) -> Color32 {
 /// PDF 图幅/窗口适配的小预览：纸面矩形 + 窗口出图尺寸矩形（超出标红）。
 fn draw_pdf_preview(ui: &mut egui::Ui, info: &pdf_export::FitInfo) {
     let avail_w = ui.available_width().clamp(260.0, 480.0);
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(avail_w, 132.0),
-        egui::Sense::hover(),
-    );
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(avail_w, 132.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals();
     let max_w = (avail_w - 20.0).max(80.0);
@@ -1830,7 +1815,11 @@ fn draw_pdf_preview(ui: &mut egui::Ui, info: &pdf_export::FitInfo) {
     painter.text(
         Pos2::new(page.left() + 4.0, page.top() + 3.0),
         egui::Align2::LEFT_TOP,
-        format!("{} × {} mm", pdf_export::fmt_units(pw as f64), pdf_export::fmt_units(ph as f64)),
+        format!(
+            "{} × {} mm",
+            pdf_export::fmt_units(pw as f64),
+            pdf_export::fmt_units(ph as f64)
+        ),
         FontId::proportional(10.5),
         Color32::from_rgb(80, 70, 62),
     );
@@ -1839,8 +1828,11 @@ fn draw_pdf_preview(ui: &mut egui::Ui, info: &pdf_export::FitInfo) {
 fn vsep(ui: &mut egui::Ui) {
     ui.add_space(2.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 18.0), egui::Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 0.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    ui.painter().rect_filled(
+        rect,
+        0.0,
+        ui.visuals().widgets.noninteractive.bg_stroke.color,
+    );
     ui.add_space(2.0);
 }
 
@@ -1866,9 +1858,7 @@ impl eframe::App for CadviewApp {
         }
         if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
             let sz = (r.width(), r.height());
-            if (sz.0 - self.win_size.0).abs() > 2.0
-                || (sz.1 - self.win_size.1).abs() > 2.0
-            {
+            if (sz.0 - self.win_size.0).abs() > 2.0 || (sz.1 - self.win_size.1).abs() > 2.0 {
                 if self.last_size_save.elapsed() > std::time::Duration::from_millis(800) {
                     self.win_size = sz;
                     self.last_size_save = std::time::Instant::now();
@@ -2076,9 +2066,11 @@ impl eframe::App for CadviewApp {
                     {
                         pending_cmd = Some(c);
                     }
-                    if let Some(Some(c)) = icons::menu_button(ui, "export", "导出", ICON_BTN, |ui| {
-                        commands::export_menu_ui(ui, &st)
-                    }) {
+                    if let Some(Some(c)) =
+                        icons::menu_button(ui, "export", "导出", ICON_BTN, |ui| {
+                            commands::export_menu_ui(ui, &st)
+                        })
+                    {
                         pending_cmd = Some(c);
                     }
                     if let Some(Some(c)) = icons::menu_button(ui, "help", "帮助", ICON_BTN, |ui| {
@@ -2150,15 +2142,8 @@ impl eframe::App for CadviewApp {
                     }
                     vsep(ui);
 
-                    if icons::button(
-                        ui,
-                        "sidebar",
-                        "图层面板",
-                        true,
-                        self.show_layers,
-                        ICON_BTN,
-                    )
-                    .clicked()
+                    if icons::button(ui, "sidebar", "图层面板", true, self.show_layers, ICON_BTN)
+                        .clicked()
                     {
                         pending_cmd = Some(Cmd::ToggleLayers);
                     }
@@ -2310,25 +2295,17 @@ impl eframe::App for CadviewApp {
                     {
                         pending_cmd = Some(Cmd::PrevHit);
                     }
-                    if icons::button(
-                        ui,
-                        "next",
-                        "下一个命中  (F3)",
-                        st.has_hits,
-                        false,
-                        ICON_BTN,
-                    )
-                    .clicked()
+                    if icons::button(ui, "next", "下一个命中  (F3)", st.has_hits, false, ICON_BTN)
+                        .clicked()
                     {
                         pending_cmd = Some(Cmd::NextHit);
                     }
                     if st.has_hits {
-                        let (cur, total) = self.active().map_or((0, 0), |d| {
-                            (d.search_current + 1, d.search_hits.len())
-                        });
-                        let resp = ui.label(
-                            egui::RichText::new(format!("{cur}/{total}")).size(12.0),
-                        );
+                        let (cur, total) = self
+                            .active()
+                            .map_or((0, 0), |d| (d.search_current + 1, d.search_hits.len()));
+                        let resp =
+                            ui.label(egui::RichText::new(format!("{cur}/{total}")).size(12.0));
                         if total > 200 {
                             resp.on_hover_text(format!(
                                 "每帧最多高亮视口内前 200 个命中（共 {total} 个）"
@@ -2390,12 +2367,21 @@ impl eframe::App for CadviewApp {
                     }
                     vsep(ui);
 
-                    let theme_icon = if self.dark { "theme_light" } else { "theme_dark" };
-                    let theme_tip = if self.dark { "切换到浅色主题" } else { "切换到深色主题" };
+                    let theme_icon = if self.dark {
+                        "theme_light"
+                    } else {
+                        "theme_dark"
+                    };
+                    let theme_tip = if self.dark {
+                        "切换到浅色主题"
+                    } else {
+                        "切换到深色主题"
+                    };
                     if icons::button(ui, theme_icon, theme_tip, true, false, ICON_BTN).clicked() {
                         pending_cmd = Some(Cmd::ToggleTheme);
                     }
-                    if icons::button(ui, "help", "帮助与关于  (F1)", true, false, ICON_BTN).clicked()
+                    if icons::button(ui, "help", "帮助与关于  (F1)", true, false, ICON_BTN)
+                        .clicked()
                     {
                         pending_cmd = Some(Cmd::About);
                     }
@@ -2470,12 +2456,8 @@ impl eframe::App for CadviewApp {
                                 .get("tch_entities")
                                 .copied()
                                 .unwrap_or(0);
-                            let proxy_empty = scene
-                                .stats
-                                .by_kind
-                                .get("proxy_empty")
-                                .copied()
-                                .unwrap_or(0);
+                            let proxy_empty =
+                                scene.stats.by_kind.get("proxy_empty").copied().unwrap_or(0);
                             if proxy_empty > 0 {
                                 ui.colored_label(
                                     ui.visuals().warn_fg_color,
@@ -2587,9 +2569,7 @@ impl eframe::App for CadviewApp {
                             );
                         }
                     } else {
-                        ui.label(
-                            egui::RichText::new("就绪 — 打开 DWG/DXF 开始").size(12.0),
-                        );
+                        ui.label(egui::RichText::new("就绪 — 打开 DWG/DXF 开始").size(12.0));
                     }
                 });
             });
@@ -2622,7 +2602,11 @@ impl eframe::App for CadviewApp {
                 self.layers_width.clamp(160.0, 640.0)
             };
             // 收窄和展开使用不同的面板 id，避免收窄时的 44px 覆盖展开后的记忆宽度。
-            let panel_id = if collapsed { "layers_collapsed" } else { "layers" };
+            let panel_id = if collapsed {
+                "layers_collapsed"
+            } else {
+                "layers"
+            };
             let panel_resp = egui::Panel::left(panel_id)
                 .resizable(!collapsed)
                 .default_size(panel_w)
@@ -2839,11 +2823,11 @@ impl eframe::App for CadviewApp {
         }
         if let Some(idx) = isolate {
             if let Some(doc) = self.tabs.get_mut(active_idx) {
-                let only_this = doc
-                    .layers_visible
-                    .iter()
-                    .enumerate()
-                    .all(|(j, v)| if j == idx { *v } else { !*v });
+                let only_this =
+                    doc.layers_visible
+                        .iter()
+                        .enumerate()
+                        .all(|(j, v)| if j == idx { *v } else { !*v });
                 for (j, slot) in doc.layers_visible.iter_mut().enumerate() {
                     *slot = if only_this { true } else { j == idx };
                 }
@@ -2947,7 +2931,11 @@ impl eframe::App for CadviewApp {
             egui::Panel::right("info")
                 .resizable(!self.info_collapsed)
                 .default_size(info_w)
-                .size_range(if self.info_collapsed { 44.0..=44.0 } else { 180.0..=340.0 })
+                .size_range(if self.info_collapsed {
+                    44.0..=44.0
+                } else {
+                    180.0..=340.0
+                })
                 .show(ui, |ui| {
                     if self.info_collapsed {
                         ui.add_space(4.0);
@@ -2962,11 +2950,14 @@ impl eframe::App for CadviewApp {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.strong("图纸信息");
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("收窄").clicked() {
-                                    collapse_info = true;
-                                }
-                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("收窄").clicked() {
+                                        collapse_info = true;
+                                    }
+                                },
+                            );
                         });
                         ui.add_space(2.0);
                         ui.separator();
@@ -3114,10 +3105,7 @@ impl eframe::App for CadviewApp {
         let picking_window = self.view_pdf_picking;
         let modal_open = self.view_pdf_open
             || self.about_open
-            || self
-                .active()
-                .and_then(|d| d.note_at)
-                .is_some();
+            || self.active().and_then(|d| d.note_at).is_some();
         let input_blocked = picking_window || modal_open;
         let mut pick_start_local = self.view_pdf_pick_start;
         let mut pick_done: Option<[f64; 4]> = None;
@@ -3255,9 +3243,7 @@ impl eframe::App for CadviewApp {
 
             // 框选缩放（左键拖拽矩形；手型/空格平移与测量模式除外）
             if !input_blocked && doc.measure_kind == 0 && !doc.hand_tool {
-                if !space_down
-                    && response.drag_started()
-                    && ui.input(|i| i.pointer.primary_down())
+                if !space_down && response.drag_started() && ui.input(|i| i.pointer.primary_down())
                 {
                     doc.box_start = response.interact_pointer_pos();
                 }
@@ -3290,11 +3276,10 @@ impl eframe::App for CadviewApp {
                                 let w2 = doc.view.screen_to_world(to_rel(max));
                                 let ww = (w2[0] - w1[0]).abs().max(1e-9);
                                 let hh = (w2[1] - w1[1]).abs().max(1e-9);
-                                doc.view.center =
-                                    [(w1[0] + w2[0]) / 2.0, (w1[1] + w2[1]) / 2.0];
+                                doc.view.center = [(w1[0] + w2[0]) / 2.0, (w1[1] + w2[1]) / 2.0];
                                 doc.view.scale = ((rect.width() as f64 / ww)
                                     .min(rect.height() as f64 / hh))
-                                    .clamp(1e-3, 1e5);
+                                .clamp(1e-3, 1e5);
                                 doc.last_interaction = std::time::Instant::now();
                             }
                         }
@@ -3339,66 +3324,65 @@ impl eframe::App for CadviewApp {
                 if pos.map_or(false, |p| toolbar_block.contains(p)) {
                     // 点击选中对象悬浮工具条不穿透到画布
                 } else {
-                let w = pos.map(|p| {
-                    doc.view.screen_to_world([
-                        (p.x - rect.center().x) as f64,
-                        (p.y - rect.center().y) as f64,
-                    ])
-                });
-                let (picked, menu) = {
-                    let mut picked = None;
-                    let mut menu = None;
-                    if let (Some(w), Some(flat), Some(scene)) =
-                        (w, doc.flat.as_ref(), doc.scene.as_ref())
-                    {
-                        let layers_visible = &doc.layers_visible;
-                        let visible = |l: u16| {
-                            layers_visible.get(l as usize).copied().unwrap_or(true)
-                        };
-                        let candidates = markup::pick_candidates(
-                            flat,
-                            w,
-                            8.0 / doc.view.scale.max(1e-12),
-                            &visible,
-                        );
-                        picked = candidates.first().map(|c| c.sel);
-                        if candidates.len() > 1 {
-                            let items: Vec<PickMenuItem> = candidates
-                                .into_iter()
-                                .take(24)
-                                .map(|c| PickMenuItem {
-                                    sel: c.sel,
-                                    label: markup::describe_selection(flat, scene, c.sel),
-                                })
-                                .collect();
-                            menu = Some(PickMenu {
-                                pos: pos.unwrap_or(rect.center()),
-                                items,
-                                just_opened: true,
-                            });
+                    let w = pos.map(|p| {
+                        doc.view.screen_to_world([
+                            (p.x - rect.center().x) as f64,
+                            (p.y - rect.center().y) as f64,
+                        ])
+                    });
+                    let (picked, menu) = {
+                        let mut picked = None;
+                        let mut menu = None;
+                        if let (Some(w), Some(flat), Some(scene)) =
+                            (w, doc.flat.as_ref(), doc.scene.as_ref())
+                        {
+                            let layers_visible = &doc.layers_visible;
+                            let visible =
+                                |l: u16| layers_visible.get(l as usize).copied().unwrap_or(true);
+                            let candidates = markup::pick_candidates(
+                                flat,
+                                w,
+                                8.0 / doc.view.scale.max(1e-12),
+                                &visible,
+                            );
+                            picked = candidates.first().map(|c| c.sel);
+                            if candidates.len() > 1 {
+                                let items: Vec<PickMenuItem> = candidates
+                                    .into_iter()
+                                    .take(24)
+                                    .map(|c| PickMenuItem {
+                                        sel: c.sel,
+                                        label: markup::describe_selection(flat, scene, c.sel),
+                                    })
+                                    .collect();
+                                menu = Some(PickMenu {
+                                    pos: pos.unwrap_or(rect.center()),
+                                    items,
+                                    just_opened: true,
+                                });
+                            }
                         }
+                        (picked, menu)
+                    };
+                    doc.selected = picked;
+                    doc.pick_menu = menu;
+                    if let Some(pm) = &doc.pick_menu {
+                        doc.status = format!(
+                            "此处有 {} 个重叠对象，请在弹出菜单选择（当前高亮 {}）",
+                            pm.items.len(),
+                            picked.map(|s| s.kind_label()).unwrap_or("对象")
+                        );
+                    } else if let Some(sel) = picked {
+                        let lname = doc
+                            .scene
+                            .as_ref()
+                            .and_then(|s| s.layers.get(sel.layer as usize))
+                            .map(|l| l.name.clone())
+                            .unwrap_or_else(|| format!("图层 {}", sel.layer));
+                        doc.status = format!("已选中{}（图层 {}）", sel.kind_label(), lname);
+                    } else if doc.flat.is_some() {
+                        doc.status = String::from("未选中对象");
                     }
-                    (picked, menu)
-                };
-                doc.selected = picked;
-                doc.pick_menu = menu;
-                if let Some(pm) = &doc.pick_menu {
-                    doc.status = format!(
-                        "此处有 {} 个重叠对象，请在弹出菜单选择（当前高亮 {}）",
-                        pm.items.len(),
-                        picked.map(|s| s.kind_label()).unwrap_or("对象")
-                    );
-                } else if let Some(sel) = picked {
-                    let lname = doc
-                        .scene
-                        .as_ref()
-                        .and_then(|s| s.layers.get(sel.layer as usize))
-                        .map(|l| l.name.clone())
-                        .unwrap_or_else(|| format!("图层 {}", sel.layer));
-                    doc.status = format!("已选中{}（图层 {}）", sel.kind_label(), lname);
-                } else if doc.flat.is_some() {
-                    doc.status = String::from("未选中对象");
-                }
                 }
             }
 
@@ -3477,9 +3461,8 @@ impl eframe::App for CadviewApp {
                 let view = doc.view;
                 let dark = self.dark;
                 let layers_visible = &doc.layers_visible;
-                let layer_visible = |l: u16| {
-                    layers_visible.get(l as usize).copied().unwrap_or(true)
-                };
+                let layer_visible =
+                    |l: u16| layers_visible.get(l as usize).copied().unwrap_or(true);
                 let clip_painter = painter.with_clip_rect(rect);
                 let center = rect.center();
                 let cull = rect.expand(8.0);
@@ -3544,10 +3527,12 @@ impl eframe::App for CadviewApp {
                 if !cache_hit {
                     let mut points_truncated = false;
                     let mut shapes: Vec<egui::Shape> = Vec::new();
-                    let scene_w =
-                        (scene.meta.extmax[0] - scene.meta.extmin[0]).abs().max(1e-9);
-                    let scene_h =
-                        (scene.meta.extmax[1] - scene.meta.extmin[1]).abs().max(1e-9);
+                    let scene_w = (scene.meta.extmax[0] - scene.meta.extmin[0])
+                        .abs()
+                        .max(1e-9);
+                    let scene_h = (scene.meta.extmax[1] - scene.meta.extmin[1])
+                        .abs()
+                        .max(1e-9);
                     let visible_w = rect.width() as f64 / view.scale.max(1e-12);
                     let visible_h = rect.height() as f64 / view.scale.max(1e-12);
                     let zoom_factor = (scene_w / visible_w.max(1e-9))
@@ -3601,7 +3586,7 @@ impl eframe::App for CadviewApp {
                         if let Some(lazy) = &flat.lazy {
                             let cache = lazy.local_cache.borrow();
                             for item in &lazy_items {
-                                                                let Some(entry) = cache.get(&item.key.cache_key()) else {
+                                let Some(entry) = cache.get(&item.key.cache_key()) else {
                                     continue;
                                 };
                                 let xf = flatten::xf_from_bits(&item.key.xf);
@@ -3693,8 +3678,7 @@ impl eframe::App for CadviewApp {
                             flat.poly_bvh.for_each_in_where(
                                 q,
                                 |b| {
-                                    ((b[2] - b[0]) * view.scale)
-                                        .max((b[3] - b[1]) * view.scale)
+                                    ((b[2] - b[0]) * view.scale).max((b[3] - b[1]) * view.scale)
                                         >= min_poly_px
                                 },
                                 |idx| {
@@ -3732,9 +3716,7 @@ impl eframe::App for CadviewApp {
                                 });
                                 bucket.truncate(POLY_TILE_QUOTA);
                             }
-                            bucket.sort_unstable_by(|a, b| {
-                                b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
-                            });
+                            bucket.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
                             doc.poly_tile_cache.insert(*key, bucket);
                         }
                         if let Some(bucket) = doc.poly_tile_cache.get(key) {
@@ -3769,7 +3751,7 @@ impl eframe::App for CadviewApp {
                         if let Some(lazy) = &flat.lazy {
                             let cache = lazy.local_cache.borrow();
                             for item in &lazy_items {
-                                                                let Some(entry) = cache.get(&item.key.cache_key()) else {
+                                let Some(entry) = cache.get(&item.key.cache_key()) else {
                                     continue;
                                 };
                                 let xf = flatten::xf_from_bits(&item.key.xf);
@@ -3821,7 +3803,7 @@ impl eframe::App for CadviewApp {
                         if let Some(lazy) = &flat.lazy {
                             let cache = lazy.local_cache.borrow();
                             for item in &lazy_items {
-                                                                let Some(entry) = cache.get(&item.key.cache_key()) else {
+                                let Some(entry) = cache.get(&item.key.cache_key()) else {
                                     continue;
                                 };
                                 let xf = flatten::xf_from_bits(&item.key.xf);
@@ -3848,8 +3830,7 @@ impl eframe::App for CadviewApp {
                                     let p = center + Vec2::new(s[0], s[1]);
                                     if rect.expand(8.0).contains(p) {
                                         item_drawn += 1;
-                                        let color =
-                                            adapt_color(rgb_of(pt.layer, pt.color), dark);
+                                        let color = adapt_color(rgb_of(pt.layer, pt.color), dark);
                                         shapes.push(egui::Shape::line_segment(
                                             [p - Vec2::new(4.0, 0.0), p + Vec2::new(4.0, 0.0)],
                                             Stroke::new(1.0, color),
@@ -3898,7 +3879,11 @@ impl eframe::App for CadviewApp {
                     });
 
                     // 文字（固定世界瓦片候选缓存 + 最小可读字号 + 瓦片配额）
-                    let min_text_px = if flat.texts.len() >= 200_000 { 12.0 } else { 5.0 };
+                    let min_text_px = if flat.texts.len() >= 200_000 {
+                        12.0
+                    } else {
+                        5.0
+                    };
                     let mut text_candidates: Vec<(f32, u32)> = Vec::new();
                     let mut text_seen: HashSet<u32> = HashSet::new();
                     for key in &tile_keys {
@@ -3920,9 +3905,7 @@ impl eframe::App for CadviewApp {
                                     if !layer_visible(ft.layer) {
                                         return;
                                     }
-                                    if (ft.bbox[3] - ft.bbox[1]) * view.scale
-                                        < min_text_px * 2.0
-                                    {
+                                    if (ft.bbox[3] - ft.bbox[1]) * view.scale < min_text_px * 2.0 {
                                         return;
                                     }
                                     let size_px = ft.text.height.abs() * view.scale;
@@ -3947,9 +3930,7 @@ impl eframe::App for CadviewApp {
                                 });
                                 bucket.truncate(TEXT_TILE_QUOTA);
                             }
-                            bucket.sort_unstable_by(|a, b| {
-                                b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
-                            });
+                            bucket.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
                             doc.text_tile_cache.insert(*key, bucket);
                         }
                         if let Some(bucket) = doc.text_tile_cache.get(key) {
@@ -4072,22 +4053,13 @@ impl eframe::App for CadviewApp {
                         let rot = |x: f32, y: f32| -> Pos2 {
                             p + Vec2::new(x * ca - y * sa, x * sa + y * ca)
                         };
-                        let corners = vec![
-                            rot(x0, y0),
-                            rot(x1, y0),
-                            rot(x1, y1),
-                            rot(x0, y1),
-                        ];
+                        let corners = vec![rot(x0, y0), rot(x1, y0), rot(x1, y1), rot(x0, y1)];
                         let col = if Some(idx) == current_idx {
                             Color32::from_rgba_unmultiplied(255, 120, 0, 80)
                         } else {
                             Color32::from_rgba_unmultiplied(255, 200, 0, 50)
                         };
-                        clip_painter.add(egui::Shape::convex_polygon(
-                            corners,
-                            col,
-                            Stroke::NONE,
-                        ));
+                        clip_painter.add(egui::Shape::convex_polygon(corners, col, Stroke::NONE));
                         true
                     });
                 }
@@ -4100,8 +4072,7 @@ impl eframe::App for CadviewApp {
                         let s = view.world_to_screen(w);
                         center + Vec2::new(s[0], s[1])
                     };
-                    let pts: Vec<Pos2> =
-                        doc.measure_pts.iter().map(|w| to_screen(*w)).collect();
+                    let pts: Vec<Pos2> = doc.measure_pts.iter().map(|w| to_screen(*w)).collect();
                     if let Some(np) = doc.note_at {
                         let p = to_screen(np);
                         clip_painter.circle_stroke(p, 6.0, Stroke::new(1.5, err_col));
@@ -4139,14 +4110,10 @@ impl eframe::App for CadviewApp {
                                 dashed(first, tp, &clip_painter);
                             }
                             if pts.len() == 2 {
-                                clip_painter.line_segment(
-                                    [pts[0], pts[1]],
-                                    Stroke::new(1.5, err_col),
-                                );
-                                let d = cv_measure::distance(
-                                    doc.measure_pts[0],
-                                    doc.measure_pts[1],
-                                );
+                                clip_painter
+                                    .line_segment([pts[0], pts[1]], Stroke::new(1.5, err_col));
+                                let d =
+                                    cv_measure::distance(doc.measure_pts[0], doc.measure_pts[1]);
                                 let (delta, ang) = cv_measure::delta_and_angle(
                                     doc.measure_pts[0],
                                     doc.measure_pts[1],
@@ -4171,10 +4138,8 @@ impl eframe::App for CadviewApp {
                         }
                         2 => {
                             if pts.len() >= 2 {
-                                clip_painter.add(egui::Shape::line(
-                                    pts.clone(),
-                                    Stroke::new(1.5, err_col),
-                                ));
+                                clip_painter
+                                    .add(egui::Shape::line(pts.clone(), Stroke::new(1.5, err_col)));
                             }
                             if pts.len() >= 3 {
                                 clip_painter.line_segment(
@@ -4186,8 +4151,7 @@ impl eframe::App for CadviewApp {
                                 dashed(last, tp, &clip_painter);
                             }
                             if doc.measure_pts.len() >= 3 {
-                                let len =
-                                    cv_measure::polyline_length(&doc.measure_pts, true);
+                                let len = cv_measure::polyline_length(&doc.measure_pts, true);
                                 let area = cv_measure::polygon_area(&doc.measure_pts);
                                 let c = cv_measure::polygon_centroid(&doc.measure_pts);
                                 clip_painter.text(
@@ -4205,15 +4169,16 @@ impl eframe::App for CadviewApp {
                                     dashed(pts[0], tp, &clip_painter);
                                 }
                             } else if pts.len() >= 2 {
-                                clip_painter.line_segment(
-                                    [pts[0], pts[1]],
-                                    Stroke::new(1.5, err_col),
-                                );
+                                clip_painter
+                                    .line_segment([pts[0], pts[1]], Stroke::new(1.5, err_col));
                                 if let Some(tp) = target_pos {
                                     dashed(pts[1], tp, &clip_painter);
                                     let w3 = target.unwrap_or(doc.measure_pts[1]);
-                                    let deg =
-                                        cv_measure::angle_deg(doc.measure_pts[0], doc.measure_pts[1], w3);
+                                    let deg = cv_measure::angle_deg(
+                                        doc.measure_pts[0],
+                                        doc.measure_pts[1],
+                                        w3,
+                                    );
                                     clip_painter.text(
                                         pts[1] + Vec2::new(12.0, -12.0),
                                         egui::Align2::LEFT_BOTTOM,
@@ -4230,10 +4195,8 @@ impl eframe::App for CadviewApp {
                                     dashed(pts[0], tp, &clip_painter);
                                 }
                             } else if pts.len() >= 2 {
-                                clip_painter.line_segment(
-                                    [pts[0], pts[1]],
-                                    Stroke::new(1.5, err_col),
-                                );
+                                clip_painter
+                                    .line_segment([pts[0], pts[1]], Stroke::new(1.5, err_col));
                                 if let Some(tp) = target_pos {
                                     dashed(pts[1], tp, &clip_painter);
                                     let w3 = target.unwrap_or(doc.measure_pts[1]);
@@ -4271,19 +4234,15 @@ impl eframe::App for CadviewApp {
                         }
                         5 => {
                             if pts.len() >= 2 {
-                                clip_painter.add(egui::Shape::line(
-                                    pts.clone(),
-                                    Stroke::new(1.5, err_col),
-                                ));
+                                clip_painter
+                                    .add(egui::Shape::line(pts.clone(), Stroke::new(1.5, err_col)));
                             }
                             if let (Some(&last), Some(tp)) = (pts.last(), target_pos) {
                                 dashed(last, tp, &clip_painter);
                             }
                             if let Some(tp) = target_pos {
-                                let mut total = cv_measure::polyline_length(
-                                    &doc.measure_pts,
-                                    false,
-                                );
+                                let mut total =
+                                    cv_measure::polyline_length(&doc.measure_pts, false);
                                 if let Some(&last_w) = doc.measure_pts.last() {
                                     total += cv_measure::distance(last_w, target.unwrap());
                                 }
@@ -4344,11 +4303,7 @@ impl eframe::App for CadviewApp {
                     Pos2::new(rect.center().x, rect.top() + 28.0),
                     egui::vec2(470.0, 28.0),
                 );
-                painter.rect_filled(
-                    hint,
-                    4.0,
-                    Color32::from_rgba_unmultiplied(20, 20, 20, 190),
-                );
+                painter.rect_filled(hint, 4.0, Color32::from_rgba_unmultiplied(20, 20, 20, 190));
                 painter.text(
                     hint.center(),
                     egui::Align2::CENTER_CENTER,
@@ -4632,9 +4587,7 @@ impl eframe::App for CadviewApp {
 /// 路径比较键：绝对化并统一大小写，Windows 下同一文件只开一个标签。
 fn path_key(p: &Path) -> String {
     let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    abs.to_string_lossy()
-        .replace('/', "\\")
-        .to_lowercase()
+    abs.to_string_lossy().replace('/', "\\").to_lowercase()
 }
 
 /// 把视图对准某条文字：必要时放大到文字可读（高度约 16px）。
@@ -4708,7 +4661,9 @@ mod tests {
         assert!(matches!(&cached[0], egui::Shape::Mesh(m) if !m.is_empty()));
         assert!(matches!(&cached[1], egui::Shape::LineSegment { .. }));
         // 命中缓存再 clone 只增 Arc 引用计数。
-        let egui::Shape::Mesh(arc) = &cached[0] else { panic!() };
+        let egui::Shape::Mesh(arc) = &cached[0] else {
+            panic!()
+        };
         let before = std::sync::Arc::strong_count(arc);
         let _cloned = cached[0].clone();
         assert_eq!(std::sync::Arc::strong_count(arc), before + 1);
@@ -4748,7 +4703,10 @@ fn draw_polyline(
     dash: Option<&[f32]>,
 ) {
     let Some(pat) = dash else {
-        shapes.push(egui::Shape::line(screen.to_vec(), Stroke::new(width, color)));
+        shapes.push(egui::Shape::line(
+            screen.to_vec(),
+            Stroke::new(width, color),
+        ));
         return;
     };
     if pat.is_empty() || screen.len() < 2 {
@@ -4799,9 +4757,8 @@ fn pick_main_sheet(scene: &Scene, flat: &flatten::FlatScene) -> Option<[f64; 4]>
         return None;
     }
     let mut counts = vec![0usize; scene.sheets.len()];
-    let inside = |p: [f64; 2], b: &[f64; 4]| {
-        p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3]
-    };
+    let inside =
+        |p: [f64; 2], b: &[f64; 4]| p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3];
     // 单次遍历图元，对包含代表点的图框计数（保持在后台线程执行）。
     for pl in &flat.polylines {
         if let Some(&p) = pl.pts.first() {
@@ -4987,7 +4944,12 @@ fn xf_bbox(bbox: &[f64; 4], xf: &cv_render::Xform) -> [f64; 4] {
         [bbox[2], bbox[3]],
         [bbox[0], bbox[3]],
     ];
-    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    let mut b = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
     for p in pts {
         let q = xf.apply(p);
         b[0] = b[0].min(q[0]);
@@ -5054,8 +5016,7 @@ fn emit_xformed_polyline(
         .or_else(|| layer.map(|l| l.lineweight).filter(|v| *v > 0.0))
         .unwrap_or(-3.0);
     let w = cv_render::lineweight_px(lw);
-    let dash = cv_render::linetype_pattern(lt_name)
-        .map(|p| cv_render::dash_px(&p, view.scale));
+    let dash = cv_render::linetype_pattern(lt_name).map(|p| cv_render::dash_px(&p, view.scale));
     draw_polyline(shapes, screen, color, w, dash.as_deref());
     true
 }
@@ -5113,8 +5074,7 @@ fn emit_flat_polyline(
         .or_else(|| layer.map(|l| l.lineweight).filter(|v| *v > 0.0))
         .unwrap_or(-3.0);
     let w = cv_render::lineweight_px(lw);
-    let dash = cv_render::linetype_pattern(lt_name)
-        .map(|p| cv_render::dash_px(&p, view.scale));
+    let dash = cv_render::linetype_pattern(lt_name).map(|p| cv_render::dash_px(&p, view.scale));
     draw_polyline(shapes, screen, color, w, dash.as_deref());
     true
 }
@@ -5224,7 +5184,7 @@ fn draw_layout_viewports(
                 }
                 let cache = lazy.local_cache.borrow();
                 for item in &items {
-                                        let Some(entry) = cache.get(&item.key.cache_key()) else {
+                    let Some(entry) = cache.get(&item.key.cache_key()) else {
                         continue;
                     };
                     let xf = flatten::xf_from_bits(&item.key.xf);
@@ -5256,7 +5216,7 @@ fn draw_layout_viewports(
                     }
                 }
                 for item in &items {
-                                        let Some(entry) = cache.get(&item.key.cache_key()) else {
+                    let Some(entry) = cache.get(&item.key.cache_key()) else {
                         continue;
                     };
                     let xf = flatten::xf_from_bits(&item.key.xf);
@@ -5308,8 +5268,7 @@ fn draw_layout_viewports(
                     return true;
                 }
                 let color = adapt_color(rgb_of(ft.layer, ft.color), dark);
-                if let Some(shape) =
-                    text_shape(&vp_painter, mcenter, &mview, &ft.text, color, 4.0)
+                if let Some(shape) = text_shape(&vp_painter, mcenter, &mview, &ft.text, color, 4.0)
                 {
                     shapes.push(shape);
                     drawn_text += 1;

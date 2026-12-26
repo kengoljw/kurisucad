@@ -199,52 +199,53 @@ fn verify(files: &[String], timeout: Duration) -> Value {
                     Ok(text) => {
                         let _ = std::fs::remove_file(&scene_path);
                         match cv_scene::parse_scene(&text) {
-                        Ok(scene) => {
-                            // serialized = 实际输出的实体行数（新侧车提供）；旧场景回退为解析出的实体数
-                            let serialized = if scene.stats.serialized == 0 && !scene.entities.is_empty() {
-                                scene.entities.len() as u64
-                            } else {
-                                scene.stats.serialized
-                            };
-                            let entities = scene.stats.entities.max(serialized);
-                            if serialized == 0 && scene.layouts.is_empty() {
-                                // 防静默空图：退出 0 但 0 个可绘制实体也必须判失败。
-                                json!({
-                                    "file": display,
-                                    "status": "empty_silent",
-                                    "message": format!("解析成功但 0 个可绘制实体（跳过 {}）", scene.stats.skipped),
-                                    "elapsed_ms": elapsed,
-                                    "entities": entities,
-                                    "skipped": scene.stats.skipped,
-                                })
-                            } else {
-                                ok += 1;
-                                json!({
-                                    "file": display,
-                                    "status": "ok",
-                                    "elapsed_ms": elapsed,
-                                    "dwg": scene.meta.dwg,
-                                    "units": scene.meta.units,
-                                    "entities": entities,
-                                    "serialized": serialized,
-                                    "skipped": scene.stats.skipped,
-                                    "texts": scene.stats.texts,
-                                    "layers": scene.layers.len(),
-                                    "sheets": scene.sheets.len(),
-                                    "layouts": scene.layouts.len(),
-                                    "by_kind": scene.stats.by_kind,
-                                    "tch_classes": scene.stats.tch_classes,
-                                    "proxy_entities": scene.stats.proxy_entities,
-                                    "proxy_rendered": scene.stats.proxy_rendered,
-                                })
+                            Ok(scene) => {
+                                // serialized = 实际输出的实体行数（新侧车提供）；旧场景回退为解析出的实体数
+                                let serialized =
+                                    if scene.stats.serialized == 0 && !scene.entities.is_empty() {
+                                        scene.entities.len() as u64
+                                    } else {
+                                        scene.stats.serialized
+                                    };
+                                let entities = scene.stats.entities.max(serialized);
+                                if serialized == 0 && scene.layouts.is_empty() {
+                                    // 防静默空图：退出 0 但 0 个可绘制实体也必须判失败。
+                                    json!({
+                                        "file": display,
+                                        "status": "empty_silent",
+                                        "message": format!("解析成功但 0 个可绘制实体（跳过 {}）", scene.stats.skipped),
+                                        "elapsed_ms": elapsed,
+                                        "entities": entities,
+                                        "skipped": scene.stats.skipped,
+                                    })
+                                } else {
+                                    ok += 1;
+                                    json!({
+                                        "file": display,
+                                        "status": "ok",
+                                        "elapsed_ms": elapsed,
+                                        "dwg": scene.meta.dwg,
+                                        "units": scene.meta.units,
+                                        "entities": entities,
+                                        "serialized": serialized,
+                                        "skipped": scene.stats.skipped,
+                                        "texts": scene.stats.texts,
+                                        "layers": scene.layers.len(),
+                                        "sheets": scene.sheets.len(),
+                                        "layouts": scene.layouts.len(),
+                                        "by_kind": scene.stats.by_kind,
+                                        "tch_classes": scene.stats.tch_classes,
+                                        "proxy_entities": scene.stats.proxy_entities,
+                                        "proxy_rendered": scene.stats.proxy_rendered,
+                                    })
+                                }
                             }
-                        }
-                        Err(e) => json!({
-                            "file": display,
-                            "status": "scene_invalid",
-                            "message": e.to_string(),
-                            "elapsed_ms": elapsed,
-                        }),
+                            Err(e) => json!({
+                                "file": display,
+                                "status": "scene_invalid",
+                                "message": e.to_string(),
+                                "elapsed_ms": elapsed,
+                            }),
                         }
                     }
                     Err(e) => json!({

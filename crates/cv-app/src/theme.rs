@@ -1,7 +1,6 @@
 //! 配色：浅栗色主题（默认）+ 深栗色（夜间）。
 //! 只在 `apply()` 里改，界面代码不出现任何具体色值。
 
-
 use eframe::egui;
 
 const LIGHT_CANVAS: egui::Color32 = paler(egui::Color32::from_rgb(0xD9, 0xC3, 0xAC), PALE);
@@ -19,7 +18,11 @@ const fn mix_white(v: u8, n: u32) -> u8 {
 }
 
 const fn paler(c: egui::Color32, n: u32) -> egui::Color32 {
-    egui::Color32::from_rgb(mix_white(c.r(), n), mix_white(c.g(), n), mix_white(c.b(), n))
+    egui::Color32::from_rgb(
+        mix_white(c.r(), n),
+        mix_white(c.g(), n),
+        mix_white(c.b(), n),
+    )
 }
 
 const PALE: u32 = 4;
@@ -72,14 +75,12 @@ fn visuals_light() -> egui::Visuals {
     v.widgets.hovered.bg_fill = paler(egui::Color32::from_rgb(0xD3, 0xB7, 0x9C), PALE);
     v.widgets.hovered.weak_bg_fill = paler(egui::Color32::from_rgb(0xDD, 0xC4, 0xA9), PALE);
     v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, CHESTNUT_DEEP);
-    v.widgets.hovered.fg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(0x24, 0x18, 0x10));
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x24, 0x18, 0x10));
 
     v.widgets.active.bg_fill = paler(egui::Color32::from_rgb(0xE3, 0xC0, 0xA2), PALE);
     v.widgets.active.weak_bg_fill = paler(egui::Color32::from_rgb(0xE9, 0xC9, 0xAE), PALE);
     v.widgets.active.bg_stroke = egui::Stroke::new(1.0, CHESTNUT_DEEP);
-    v.widgets.active.fg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(0x1F, 0x14, 0x0D));
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x1F, 0x14, 0x0D));
 
     v.widgets.open.bg_fill = paler(egui::Color32::from_rgb(0xE0, 0xCB, 0xB4), PALE);
     v.widgets.open.weak_bg_fill = paler(egui::Color32::from_rgb(0xEA, 0xD8, 0xC4), PALE);
@@ -87,7 +88,8 @@ fn visuals_light() -> egui::Visuals {
 
     v.selection.bg_fill = CHESTNUT_DEEP;
     v.selection.stroke = egui::Stroke::new(1.0, CHESTNUT_DEEP);
-    v.window_stroke = egui::Stroke::new(1.0, paler(egui::Color32::from_rgb(0xBD, 0xA1, 0x84), PALE));
+    v.window_stroke =
+        egui::Stroke::new(1.0, paler(egui::Color32::from_rgb(0xBD, 0xA1, 0x84), PALE));
     v.menu_corner_radius = 6.into();
     v.window_corner_radius = 8.into();
     v
@@ -214,13 +216,21 @@ pub fn error_text(dark: bool) -> egui::Color32 {
 }
 
 pub fn panel_rgb(dark: bool) -> (u8, u8, u8) {
-    let v = if dark { visuals_dark() } else { visuals_light() };
+    let v = if dark {
+        visuals_dark()
+    } else {
+        visuals_light()
+    };
     let c = v.panel_fill;
     (c.r(), c.g(), c.b())
 }
 
 pub fn text_rgb(dark: bool) -> (u8, u8, u8) {
-    let v = if dark { visuals_dark() } else { visuals_light() };
+    let v = if dark {
+        visuals_dark()
+    } else {
+        visuals_light()
+    };
     let c = v.override_text_color.unwrap_or(egui::Color32::WHITE);
     (c.r(), c.g(), c.b())
 }
@@ -357,5 +367,4 @@ mod tests {
             luminance(error_bg(true))
         );
     }
-
 }
