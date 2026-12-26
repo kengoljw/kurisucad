@@ -145,7 +145,7 @@ cargo build --release -p cv-app --bin cadview
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
-仓库结构：`crates/` 下 8 个 Rust crate（`cv-core` 数据模型、`cv-scene` NDJSON 解析、`cv-engine` 侧车调度、`cv-render` 几何离散、`cv-measure` 测量、`cv-search` 查找、`cv-app` 界面、`cv-cli` 无界面验证），`vendor-engine/` 是 go-cad 子树加 `cmd/cadscene`，`packaging/` 是使用说明、第三方声明和文件关联脚本。
+仓库结构：`crates/` 下 9 个 Rust crate（`cv-core` 数据模型、`cv-scene` NDJSON 解析、`cv-engine` 侧车调度、`cv-render` 几何离散、`cv-flatten` 展平、`cv-measure` 测量、`cv-search` 查找、`cv-app` 界面、`cv-cli` 无界面验证），`vendor-engine/` 是 go-cad 子树加 `cmd/cadscene`，`packaging/` 是使用说明、第三方声明和文件关联脚本。
 
 ## 许可
 
