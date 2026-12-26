@@ -400,6 +400,7 @@ fn monitor_rect(hwnd: imp::Handle) -> Option<[i32; 4]> {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn work_rect(hwnd: imp::Handle) -> Option<[i32; 4]> {
     unsafe {
         let mon = imp::MonitorFromWindow(hwnd, imp::MONITOR_DEFAULTTONEAREST);

@@ -6,6 +6,7 @@
 use std::sync::mpsc::Receiver;
 
 /// 单实例结果。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub enum Outcome {
     /// 本进程成为唯一实例；后台线程收到文件路径时通过 Receiver 通知 UI。
     Server(Receiver<String>),
