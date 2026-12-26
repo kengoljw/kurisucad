@@ -6,6 +6,8 @@
 //!   - 退出码：0 成功；2 参数错；3 不支持；4 解析失败；5 空图；6 写盘失败。
 //!   - 超时由主进程判定（默认 120 s），超时杀子进程并返回 Timeout。
 
+mod mesh_render;
+
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -101,6 +103,8 @@ pub fn check_engine(manifest: &EngineManifest, info: &EngineInfo) -> Result<(), 
     Ok(())
 }
 
+pub use mesh_render::{fit_camera as mesh_fit_camera, run_mesh_render, MeshCamera, MeshRenderMode, MeshRenderOptions};
+
 /// 侧车调用失败的类型。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorKind {
@@ -124,6 +128,17 @@ pub struct EngineError {
     pub message: String,
     /// 侧车 stderr 原始 JSON 或 IO 错误文本，写日志用。
     pub detail: String,
+}
+
+impl EngineError {
+    /// 构造自定义错误（不走侧车退出码路径）。
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            detail: String::new(),
+        }
+    }
 }
 
 impl std::fmt::Display for EngineError {

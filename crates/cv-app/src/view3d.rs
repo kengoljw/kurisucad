@@ -94,17 +94,16 @@ impl OrbitCamera {
         ]
     }
 
-    /// 世界点 → 屏幕点（绝对屏幕像素，Y 向下，原点在画布左上角）。
-    /// 若点在相机后方或视锥外，返回 None。
+    /// 世界点 → 屏幕点（相对画布中心，Y 向下；像素坐标）。
+    /// 点必须在 NDC 视锥内（±1）且相机前方（w>0）才返回 Some，否则 None。
+    /// 线段裁剪请使用 [OrbitCamera::world_to_screen_any] + [clip_segment_2d]。
     pub fn world_to_screen(&self, p: [f64; 3], vp: [f64; 2]) -> Option<[f32; 2]> {
-        let vp_mat = self.view_matrix();
-        let p_mat = self.perspective(vp[0] / vp[1], std::f64::consts::PI / 3.0, 0.1, 1000.0);
-        let mvp = multiply_mat4(&p_mat, &vp_mat);
+        let mvp = self.mvp_matrix(vp);
         let x = mvp[0] * p[0] + mvp[4] * p[1] + mvp[8] * p[2] + mvp[12];
         let y = mvp[1] * p[0] + mvp[5] * p[1] + mvp[9] * p[2] + mvp[13];
         let z = mvp[2] * p[0] + mvp[6] * p[1] + mvp[10] * p[2] + mvp[14];
         let w = mvp[3] * p[0] + mvp[7] * p[1] + mvp[11] * p[2] + mvp[15];
-        if w.abs() < 1e-12 {
+        if w <= 1e-12 {
             return None;
         }
         let ndc_x = x / w;
@@ -118,6 +117,31 @@ impl OrbitCamera {
             ((ndc_x + 1.0) / 2.0 * vp[0]) as f32,
             ((1.0 - ndc_y) / 2.0 * vp[1]) as f32,
         ])
+    }
+
+    /// 世界点 → 屏幕点（NDC 超界仍返回屏幕坐标，仅相机后方 w<=0 返回 None）。
+    /// 用于线段裁剪：先投影两端，再 2D 裁剪可见段。
+    pub fn world_to_screen_any(&self, p: [f64; 3], vp: [f64; 2]) -> Option<[f32; 2]> {
+        let mvp = self.mvp_matrix(vp);
+        let x = mvp[0] * p[0] + mvp[4] * p[1] + mvp[8] * p[2] + mvp[12];
+        let y = mvp[1] * p[0] + mvp[5] * p[1] + mvp[9] * p[2] + mvp[13];
+        let w = mvp[3] * p[0] + mvp[7] * p[1] + mvp[11] * p[2] + mvp[15];
+        if w <= 1e-12 {
+            return None;
+        }
+        let ndc_x = x / w;
+        let ndc_y = y / w;
+        Some([
+            ((ndc_x + 1.0) / 2.0 * vp[0]) as f32,
+            ((1.0 - ndc_y) / 2.0 * vp[1]) as f32,
+        ])
+    }
+
+    /// 预计算当前视口的 MVP 矩阵（列主序）。
+    fn mvp_matrix(&self, vp: [f64; 2]) -> [f64; 16] {
+        let vp_mat = self.view_matrix();
+        let p_mat = self.perspective(vp[0] / vp[1], std::f64::consts::PI / 3.0, 0.1, 1000.0);
+        multiply_mat4(&p_mat, &vp_mat)
     }
 
     /// 相机绕目标旋转（dx, dy 为归一化屏幕增量，映射为角度）。
@@ -231,3 +255,59 @@ pub struct MeshTabState {
     pub view_mode: MeshViewMode,
     pub needs_fit: bool,
 }
+
+/// 线段 2D 裁剪（Liang-Barsky，屏幕坐标，视口 = [0, w]×[0, h]）。
+/// 线段 (ax,ay)-(bx,by) 裁剪后返回端点；完全在视口外返回 None。
+pub fn clip_segment_2d(
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    w: f32,
+    h: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    let mut x1 = ax;
+    let mut y1 = ay;
+    let mut x2 = bx;
+    let mut y2 = by;
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let mut t0 = 0.0f32;
+    let mut t1 = 1.0f32;
+    let tests = [
+        (-dx, x1),
+        (dx, w - x1),
+        (-dy, y1),
+        (dy, h - y1),
+    ];
+    for (p, q) in tests {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p > 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                if r > t0 {
+                    t0 = r;
+                }
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                if r < t1 {
+                    t1 = r;
+                }
+            }
+        }
+    }
+    let cx = x1 + t0 * dx;
+    let cy = y1 + t0 * dy;
+    let ex = x1 + t1 * dx;
+    let ey = y1 + t1 * dy;
+    Some((cx, cy, ex, ey))
+}
+

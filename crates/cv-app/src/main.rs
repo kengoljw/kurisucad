@@ -3871,7 +3871,7 @@ impl eframe::App for CadviewApp {
 
             // 3D 网格模式：轨道相机 + 线框绘制，跳过 2D 交互。
             if doc.mesh.is_some() {
-                render_mesh_tab(doc, &response, &painter, rect, &ctx, vp);
+                render_mesh_tab(doc, &response, &painter, rect, &ctx, ui, vp);
                 return;
             }
 
@@ -6067,6 +6067,7 @@ fn render_mesh_tab(
     painter: &egui::Painter,
     rect: Rect,
     ctx: &egui::Context,
+    ui: &mut egui::Ui,
     vp: [f64; 2],
 ) {
     let Some(scene) = doc.mesh.as_ref() else {
@@ -6118,12 +6119,14 @@ fn render_mesh_tab(
             doc.last_interaction = std::time::Instant::now();
         }
     }
-    if response.hovered() {
-        let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+    if response.hovered() && !response.dragged() {
+        // 滚轮缩放：平滑滚轮 + 每帧重绘直至衰减完成（egui smooth_scroll_delta 逐帧衰减）
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll.abs() > 0.0 {
-            let factor = (1.0 - (scroll as f64) * 0.002).clamp(0.5, 2.0);
+            let factor = (1.0 - scroll as f64 * 0.005).clamp(0.8, 1.25);
             doc.mesh_camera.zoom(factor);
             doc.last_interaction = std::time::Instant::now();
+            ui.ctx().request_repaint();
         }
     }
     if response.double_clicked() {
@@ -6150,6 +6153,34 @@ fn render_mesh_tab(
             .map(|s| Pos2::new(origin.x + s[0], origin.y + s[1]))
     };
 
+    // 线段投影 + 视口 2D 裁剪（超界仍画可见段；相机后方才丢）
+    let draw_wire_line = |painter: &egui::Painter,
+                          world_mat: &[f64; 16],
+                          prim: &cv_mesh::scene::Primitive,
+                          a: usize,
+                          b: usize,
+                          stroke_color: Color32,
+                          vp_w: f32,
+                          vp_h: f32,
+                          ox: f32,
+                          oy: f32| {
+        let pa = view3d::transform_vec4(world_mat, prim.positions[a]);
+        let pb = view3d::transform_vec4(world_mat, prim.positions[b]);
+        let pa_s = doc.mesh_camera.world_to_screen_any(pa, [vp_w as f64, vp_h as f64])?;
+        let pb_s = doc.mesh_camera.world_to_screen_any(pb, [vp_w as f64, vp_h as f64])?;
+        let (ax, ay) = (pa_s[0] + ox, pa_s[1] + oy);
+        let (bx, by) = (pb_s[0] + ox, pb_s[1] + oy);
+        let (cx, cy, ex, ey) = view3d::clip_segment_2d(ax, ay, bx, by, vp_w, vp_h)?;
+        painter.line_segment(
+            [
+                egui::Pos2::new(cx, cy),
+                egui::Pos2::new(ex, ey),
+            ],
+            egui::Stroke::new(1.0, stroke_color),
+        );
+        Some(())
+    };
+
     let draw_wire = matches!(
         doc.mesh_mode,
         view3d::MeshViewMode::Wireframe | view3d::MeshViewMode::WireframeAndPoints
@@ -6162,21 +6193,7 @@ fn render_mesh_tab(
     let mut line_count = 0usize;
     let max_lines = 200_000usize; // 防止超大模型卡死 UI
 
-    // 递归绘制节点树
-    let mut stack: Vec<(usize, [f64; 16])> = scene
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(i, n)| {
-            // 只从根节点开始（没有其他节点把它当 child 的）
-            // 简单策略：遍历所有节点；但避免重复绘制子节点
-            let _ = i;
-            let _ = n;
-            true
-        })
-        .map(|(i, _)| (i, IDENTITY_MAT4))
-        .collect();
-    // 更稳妥：找根节点
+    // 找根节点：没有其他节点把它当 child 的
     let mut is_child = vec![false; scene.nodes.len()];
     for n in &scene.nodes {
         for &c in &n.children {
@@ -6185,12 +6202,10 @@ fn render_mesh_tab(
             }
         }
     }
-    stack.clear();
-    for (i, _) in scene.nodes.iter().enumerate() {
-        if !is_child[i] {
-            stack.push((i, IDENTITY_MAT4));
-        }
-    }
+    let mut stack: Vec<(usize, [f64; 16])> = (0..scene.nodes.len())
+        .filter(|i| !is_child[*i])
+        .map(|i| (i, IDENTITY_MAT4))
+        .collect();
 
     while let Some((ni, parent_mat)) = stack.pop() {
         let Some(node) = scene.nodes.get(ni) else {
@@ -6220,36 +6235,9 @@ fn render_mesh_tab(
                                         && b < prim.positions.len()
                                         && c < prim.positions.len()
                                     {
-                                        let pa =
-                                            view3d::transform_vec4(&world_mat, prim.positions[a]);
-                                        let pb =
-                                            view3d::transform_vec4(&world_mat, prim.positions[b]);
-                                        let pc =
-                                            view3d::transform_vec4(&world_mat, prim.positions[c]);
-                                        if let (Some(sa), Some(sb)) = (to_screen(pa), to_screen(pb))
-                                        {
-                                            painter.line_segment(
-                                                [sa, sb],
-                                                Stroke::new(1.0, stroke_color),
-                                            );
-                                            line_count += 1;
-                                        }
-                                        if let (Some(sb), Some(sc)) = (to_screen(pb), to_screen(pc))
-                                        {
-                                            painter.line_segment(
-                                                [sb, sc],
-                                                Stroke::new(1.0, stroke_color),
-                                            );
-                                            line_count += 1;
-                                        }
-                                        if let (Some(sc), Some(sa)) = (to_screen(pc), to_screen(pa))
-                                        {
-                                            painter.line_segment(
-                                                [sc, sa],
-                                                Stroke::new(1.0, stroke_color),
-                                            );
-                                            line_count += 1;
-                                        }
+                                        if draw_wire_line(painter, &world_mat, prim, a, b, stroke_color, vp[0] as f32, vp[1] as f32, origin.x, origin.y).is_some() { line_count += 1; }
+                                        if draw_wire_line(painter, &world_mat, prim, b, c, stroke_color, vp[0] as f32, vp[1] as f32, origin.x, origin.y).is_some() { line_count += 1; }
+                                        if draw_wire_line(painter, &world_mat, prim, c, a, stroke_color, vp[0] as f32, vp[1] as f32, origin.x, origin.y).is_some() { line_count += 1; }
                                     }
                                     i += 3;
                                 }
@@ -6274,13 +6262,7 @@ fn render_mesh_tab(
                                 let a = idxs[i] as usize;
                                 let b = idxs[i + 1] as usize;
                                 if a < prim.positions.len() && b < prim.positions.len() {
-                                    let pa = view3d::transform_vec4(&world_mat, prim.positions[a]);
-                                    let pb = view3d::transform_vec4(&world_mat, prim.positions[b]);
-                                    if let (Some(sa), Some(sb)) = (to_screen(pa), to_screen(pb)) {
-                                        painter
-                                            .line_segment([sa, sb], Stroke::new(1.0, stroke_color));
-                                        line_count += 1;
-                                    }
+                                    if draw_wire_line(painter, &world_mat, prim, a, b, stroke_color, vp[0] as f32, vp[1] as f32, origin.x, origin.y).is_some() { line_count += 1; }
                                 }
                                 i += 2;
                             }

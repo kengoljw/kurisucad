@@ -49,6 +49,18 @@ enum Command {
         layout: Option<String>,
         #[arg(long, default_value_t = 120)]
         timeout: u64,
+        /// 渲染模式（仅对网格文件生效）：solid / wireframe / mixed，默认 solid。
+        #[arg(long, default_value = "solid")]
+        mesh_mode: String,
+        /// 相机 yaw（弧度，仅网格）。
+        #[arg(long)]
+        mesh_yaw: Option<f64>,
+        /// 相机 pitch（弧度，仅网格）。
+        #[arg(long)]
+        mesh_pitch: Option<f64>,
+        /// 相机距离（仅网格；省略则自动取景）。
+        #[arg(long)]
+        mesh_distance: Option<f64>,
     },
     /// 仅测试 openskp 可用性的 .skp 探测工具（开发用）。
     SkpProbe {
@@ -233,7 +245,49 @@ fn main() {
             sheets,
             layout,
             timeout,
+            mesh_mode,
+            mesh_yaw,
+            mesh_pitch,
+            mesh_distance,
         } => {
+            // 网格文件（glTF/OBJ/STL/PLY）：不走侧车，纯 Rust 离屏渲染
+            let ext = Path::new(&input)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            let is_mesh = matches!(ext.as_str(), "gltf" | "glb" | "obj" | "stl" | "ply");
+            if is_mesh {
+                let mode: cv_engine::MeshRenderMode =
+                    mesh_mode.parse().unwrap_or_default();
+                let opts = cv_engine::MeshRenderOptions {
+                    width,
+                    mode,
+                    yaw: mesh_yaw,
+                    pitch: mesh_pitch,
+                    distance: mesh_distance,
+                };
+                let start = Instant::now();
+                match cv_engine::run_mesh_render(Path::new(&input), Path::new(&out), &opts) {
+                    Ok(()) => {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "ok": true,
+                                "out": out,
+                                "mesh": true,
+                                "mode": mesh_mode,
+                                "elapsed_ms": start.elapsed().as_millis() as u64
+                            })
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                }
+                return;
+            }
             let exe = match sidecar() {
                 Ok(p) => p,
                 Err(msg) => {
