@@ -1,0 +1,40 @@
+[package]
+name = "cv-mesh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cv-core = { path = "../cv-core" }
+serde.workspace = true
+serde_json.workspace = true
+glam = "0.27"
+
+# 可选：四种网格解析器（默认全部关闭，避免把重依赖拉进只做数据定义的场景）
+[features]
+default = []
+gltf = ["dep:gltf", "dep:base64"]
+obj = ["dep:tobj"]
+stl = ["dep:stl_io"]
+ply = ["dep:ply-rs"]
+all = ["gltf", "obj", "stl", "ply"]
+
+[dependencies.gltf]
+version = "1.4"
+optional = true
+
+[dependencies.base64]
+version = "0.22"
+optional = true
+
+[dependencies.tobj]
+version = "4.0"
+optional = true
+
+[dependencies.stl_io]
+version = "0.11"
+optional = true
+
+[dependencies.ply-rs]
+version = "0.1"
+optional = true

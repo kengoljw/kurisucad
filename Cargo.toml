@@ -11,6 +11,7 @@ members = [
     "crates/cv-app",
     "crates/cv-cli",
     "crates/cv-skp",
+    "crates/cv-mesh",
 ]
 
 [workspace.package]
