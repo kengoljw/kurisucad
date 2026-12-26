@@ -8,7 +8,7 @@ use crate::edge;
 use crate::layer::{LayerMap, DEFAULT_LAYER};
 use crate::transform::{self, IDENTITY};
 use crate::unit::{Projection, INCH_TO_MM};
-use cv_core::{Entity, Meta, Scene, Stats, Text};
+use cv_core::{Entity, Meta, Scene, SourceInfo, Stats, Text};
 use openskp::{Definition, EntityId, Instance, SkpModel, TextEntity};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -102,6 +102,19 @@ pub fn model_to_scene(model: &SkpModel, opts: &SkpOptions) -> Result<Scene, SkpE
             insunits: 4, // AutoCAD mm
             extmin,
             extmax,
+            source: Some(SourceInfo {
+                format: "SketchUp".to_string(),
+                projection: Some(opts.projection.id().to_string()),
+                label: Some(format!(
+                    "SketchUp 线稿预览 · {}投影",
+                    opts.projection.label()
+                )),
+                version: Some(format!(
+                    "openskp {} · SU {}",
+                    env!("CARGO_PKG_VERSION"),
+                    model.version
+                )),
+            }),
         },
         layers: ctx.layer_map.layers.clone(),
         entities: ctx.entities,

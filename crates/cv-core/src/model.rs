@@ -15,6 +15,26 @@ pub struct Meta {
     /// 世界坐标包围盒。
     pub extmin: [f64; 2],
     pub extmax: [f64; 2],
+    /// 来源与投影说明（可选）。三维模型投影成二维线稿时写入，
+    /// 如 SketchUp 线稿会写 `format=SketchUp`、`projection=Top`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceInfo>,
+}
+
+/// 来源信息：文件格式与投影方式（cv-core 通用，不绑定具体格式）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct SourceInfo {
+    /// 来源格式名，如 "SketchUp"。
+    pub format: String,
+    /// 投影方向标识，如 "top" / "front" / "side" / "isometric"。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<String>,
+    /// 人类可读说明（UI 直接显示）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// 来源软件/库版本，如 "openskp 1.11.0 / SU 25.0.575"。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// 图层。

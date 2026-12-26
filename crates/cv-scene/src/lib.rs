@@ -3,7 +3,7 @@
 //! 侧车输出为 NDJSON，逐行解析为 cv-core 的 Scene。schema 升版即破坏性变更，
 //! 本 crate 只认 schema=1，不匹配直接报错，不猜字段。
 
-use cv_core::{Entity, EntityKind, Layout, Meta, Scene, Sheet, Text};
+use cv_core::{Entity, EntityKind, Layout, Meta, Scene, Sheet, SourceInfo, Text};
 use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
@@ -93,6 +93,9 @@ struct MetaLine {
     extmin: Option<[f64; 2]>,
     #[serde(default)]
     extmax: Option<[f64; 2]>,
+    /// 来源与投影说明（可选；DWG 侧车不写，SKP 等投影来源会写）。
+    #[serde(default)]
+    source: Option<SourceInfo>,
 }
 
 impl MetaLine {
@@ -103,6 +106,7 @@ impl MetaLine {
             insunits: self.insunits.ok_or("missing field `insunits`")?,
             extmin: self.extmin.ok_or("missing field `extmin`")?,
             extmax: self.extmax.ok_or("missing field `extmax`")?,
+            source: self.source,
         })
     }
 }
