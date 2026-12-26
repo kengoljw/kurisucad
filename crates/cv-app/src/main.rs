@@ -167,6 +167,7 @@ struct FrameCacheKey {
     scale: u64,
     rect: [u32; 4],
     dark: bool,
+    ppp: u32,
     layers_hash: u64,
 }
 
@@ -174,7 +175,7 @@ struct FrameCacheKey {
 /// 避免每次重绘都重新查询 BVH、投影、布局文字和三角化填充。
 struct FrameCache {
     key: FrameCacheKey,
-    shapes: Vec<egui::Shape>,
+    shapes: std::sync::Arc<Vec<egui::Shape>>,
 }
 
 fn hash_layers(
@@ -1711,9 +1712,9 @@ fn load_scene(path: &Path) -> Result<(Scene, flatten::FlatScene, Option<[f64; 4]
     let _ = std::fs::remove_file(&out);
     cv_engine::run_scene(&exe, path, &out, cv_engine::DEFAULT_TIMEOUT)
         .map_err(|e| e.to_string())?;
-    let text = std::fs::read_to_string(&out).map_err(|e| format!("读取场景失败：{e}"))?;
-    let scene = cv_scene::parse_scene(&text).map_err(|e| format!("场景格式错误：{e}"))?;
-    drop(text);
+    let file = std::fs::File::open(&out).map_err(|e| format!("读取场景失败：{e}"))?;
+    let scene = cv_scene::parse_scene_reader(std::io::BufReader::new(file))
+        .map_err(|e| format!("场景格式错误：{e}"))?;
     // 读完即删临时场景文件（图纸文字不留在临时目录）。
     let _ = std::fs::remove_file(&out);
     let _ = std::fs::remove_dir(&tmp);
@@ -3485,6 +3486,7 @@ impl eframe::App for CadviewApp {
                         rect.height().to_bits(),
                     ],
                     dark,
+                    ppp: ctx.pixels_per_point().to_bits(),
                     layers_hash: hash_layers(
                         &doc.layers_visible,
                         &doc.layers_color_override,
@@ -3923,11 +3925,12 @@ impl eframe::App for CadviewApp {
                     }
                     doc.frame_cache = Some(FrameCache {
                         key: cache_key,
-                        shapes,
+                        shapes: std::sync::Arc::new(cheapen_cached_shapes(&ctx, shapes)),
                     });
                 }
                 if let Some(cache) = &doc.frame_cache {
-                    for shape in &cache.shapes {
+                    // 缓存形状中 Path 已在构建时预离散为 Arc<Mesh>，此处 clone 只增引用计数。
+                    for shape in cache.shapes.iter() {
                         clip_painter.add(shape.clone());
                     }
                 }
@@ -4631,6 +4634,57 @@ mod tests {
         focus_on_text(&mut view, &t);
         assert_eq!(view.scale, 50.0);
     }
+
+    #[test]
+    fn cheapen_cached_shapes_turns_paths_into_arc_meshes() {
+        let ctx = egui::Context::default();
+        let mut cached = Vec::new();
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let shapes = vec![
+                egui::Shape::line(
+                    vec![egui::pos2(0.0, 0.0), egui::pos2(10.0, 0.0)],
+                    egui::Stroke::new(1.0, egui::Color32::BLACK),
+                ),
+                egui::Shape::line_segment(
+                    [egui::pos2(0.0, 0.0), egui::pos2(5.0, 5.0)],
+                    egui::Stroke::new(1.0, egui::Color32::BLACK),
+                ),
+            ];
+            cached = cheapen_cached_shapes(ui.ctx(), shapes);
+        });
+        full.textures_delta.clear();
+        assert_eq!(cached.len(), 2);
+        assert!(matches!(&cached[0], egui::Shape::Mesh(m) if !m.is_empty()));
+        assert!(matches!(&cached[1], egui::Shape::LineSegment { .. }));
+        // 命中缓存再 clone 只增 Arc 引用计数。
+        let egui::Shape::Mesh(arc) = &cached[0] else { panic!() };
+        let before = std::sync::Arc::strong_count(arc);
+        let _cloned = cached[0].clone();
+        assert_eq!(std::sync::Arc::strong_count(arc), before + 1);
+    }
+}
+
+/// 缓存形状里的 Path（折线 PathShape 持有 Vec<Pos2>，逐帧 clone 会深拷贝整条点列）
+/// 在缓存构建时预离散成 Arc<Mesh>（hit 时 clone 只增引用计数，且省掉逐帧重复离散）；
+/// 文字保持 Shape::Text（galley 本身是 Arc，字体图集增长会重排，不能预烘焙 UV）。
+fn cheapen_cached_shapes(ctx: &egui::Context, shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
+    let ppp = ctx.pixels_per_point();
+    let opts = ctx.tessellation_options(|o| *o);
+    let font_res = ctx.fonts(|f| f.font_image_resolution());
+    let mut tess = egui::epaint::tessellator::Tessellator::new(ppp, opts, font_res, Vec::new());
+    let mut out = Vec::with_capacity(shapes.len());
+    for shape in shapes {
+        if matches!(&shape, egui::Shape::Path(_)) {
+            let mut mesh = egui::epaint::Mesh::default();
+            tess.tessellate_shape(shape, &mut mesh);
+            if !mesh.is_empty() {
+                out.push(egui::Shape::Mesh(std::sync::Arc::new(mesh)));
+            }
+        } else {
+            out.push(shape);
+        }
+    }
+    out
 }
 
 /// 多图框/多簇图纸：按图元落点数量选出主体图框（初始取景用）。

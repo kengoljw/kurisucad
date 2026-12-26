@@ -26,15 +26,25 @@ impl std::error::Error for ParseError {}
 
 /// 逐行解析 NDJSON，返回完整 Scene。
 pub fn parse_scene(ndjson: &str) -> Result<Scene, ParseError> {
+    // 流式 NDJSON 解析：用 Deserializer 逐行迭代，避免每行 from_str 的额外分配
+    let deserializer = serde_json::Deserializer::from_str(ndjson);
+    parse_scene_values(deserializer.into_iter::<Value>())
+}
+
+/// 从流式读取器解析 NDJSON（不先把整个文件读成 String，降低峰值内存）。
+pub fn parse_scene_reader<R: std::io::Read>(reader: R) -> Result<Scene, ParseError> {
+    let deserializer = serde_json::Deserializer::from_reader(reader);
+    parse_scene_values(deserializer.into_iter::<Value>())
+}
+
+fn parse_scene_values<I>(iter: I) -> Result<Scene, ParseError>
+where
+    I: Iterator<Item = Result<Value, serde_json::Error>>,
+{
     let mut scene = Scene::default();
     let mut schema_seen: Option<u32> = None;
 
-    // 流式 NDJSON 解析：用 Deserializer 逐行迭代，避免每行 from_str 的额外分配
-    let deserializer = serde_json::Deserializer::from_str(ndjson);
-    for (i, v) in deserializer
-        .into_iter::<Value>()
-        .enumerate()
-    {
+    for (i, v) in iter.enumerate() {
         let v = v.map_err(|e| ParseError {
             line: i + 1,
             message: format!("不是合法 JSON：{e}"),
@@ -445,6 +455,17 @@ mod tests {
         assert_eq!(s.meta.dwg, "AC1027");
         assert_eq!(s.entities.len(), 1);
         assert_eq!(s.entities[0].handle, 0x1A);
+        // 流式入口与字符串入口结果一致。
+        let sr = parse_scene_reader(std::io::Cursor::new(ndjson.as_bytes())).unwrap();
+        assert_eq!(sr.meta.dwg, s.meta.dwg);
+        assert_eq!(sr.entities.len(), s.entities.len());
+        assert_eq!(sr.entities[0].handle, s.entities[0].handle);
+        let bad = parse_scene_reader(std::io::Cursor::new(
+            b"{\"type\":\"meta\",\"schema\":1,\"dwg\":\"AC1027\",\"units\":\"mm\",\"insunits\":4,\"extmin\":[0,0],\"extmax\":[100,100]}\nnot-json\n".as_slice(),
+        ));
+        let err = bad.err().expect("坏行应报错");
+        assert_eq!(err.line, 2);
+        assert!(err.message.starts_with("不是合法 JSON："));
     }
 
     #[test]
