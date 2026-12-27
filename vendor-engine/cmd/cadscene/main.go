@@ -1184,6 +1184,51 @@ func entityRGB(col entity.EntColor) ([3]int, bool) {
 	return [3]int{}, false
 }
 
+// textAnchor 求 TEXT/ATTRIB 的对齐锚点（世界坐标）与输出用 halign。
+//
+// AutoCAD 单行文字的对齐语义（组码 10=Insertion，11=AlignPt）：
+//   - halign=0（Left）：锚点即 Insertion，文字自左向右。
+//   - halign=1/2/4（Center/Right/Middle）：AlignPt 是水平参考点。
+//   - halign=3（Aligned）：文字基线被拉正到两点连线（不拉伸）。
+//   - halign=5（Fit）：文字在 Insertion→AlignPt 之间拉伸/居中；短字符实际
+//     以跨度中心为锚居中显示（如立面索引符号里的数字“2”“-”居半圆中央）。
+//
+// 返回 (x, y, halign)。halign 恒为 0/1/2，供渲染侧按三点锚定。
+func textAnchor(ix, iy float64, ap *entity.Point2, hAlign, vAlign uint16) (float64, float64, uint16) {
+	switch hAlign {
+	case 5: // Fit：跨度中心居中（短字符不拉伸，避免把“-”拉成长线）
+		if ap != nil {
+			return (ix + ap.X) / 2, iy, 1 // Center
+		}
+		return ix, iy, 0 // 无第二点，回退左对齐
+	case 3: // Aligned：同 Fit 的水平居中但基线沿两点连线
+		if ap != nil {
+			return (ix + ap.X) / 2, iy, 1
+		}
+		return ix, iy, 0
+	case 4: // Middle：水平居中
+		if ap != nil {
+			return ap.X, iy, 1
+		}
+		return ix, iy, 0
+	case 1: // Center
+		if ap != nil {
+			return ap.X, ap.Y, 1
+		}
+		return ix, iy, 1
+	case 2: // Right
+		if ap != nil {
+			return ap.X, ap.Y, 2
+		}
+		return ix, iy, 2
+	default: // 0=Left；无对齐点
+		if (hAlign != 0 || vAlign != 0) && ap != nil {
+			return ap.X, ap.Y, 0
+		}
+		return ix, iy, 0
+	}
+}
+
 func entityLineRaw(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.EntVertex2d, v3 map[uint64]*entity.EntVertex3d, doc *cad.Document) map[string]any {
 	base, ok := ent.(entity.EntityCommon)
 	if !ok {
@@ -1234,14 +1279,11 @@ func entityLineRaw(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.Ent
 			"closed": e.Closed, "pts": pts, "bulges": e.Bulges,
 		}
 	case *entity.EntText:
-		x, y := e.Insertion.X, e.Insertion.Y
-		if (e.HAlign != 0 || e.VAlign != 0) && e.AlignPt != nil {
-			x, y = e.AlignPt.X, e.AlignPt.Y
-		}
+		x, y, halign := textAnchor(e.Insertion.X, e.Insertion.Y, e.AlignPt, e.HAlign, e.VAlign)
 		return map[string]any{
 			"type": "entity", "kind": "text", "layer": layer, "handle": fmt.Sprintf("%X", c.Handle),
 			"text": fixText(drawing.StripMTextFormat(e.Text)), "at": []float64{x, y},
-			"h": e.Height, "rot": e.Rotation, "halign": e.HAlign, "valign": e.VAlign, "style": "",
+			"h": e.Height, "rot": e.Rotation, "halign": halign, "valign": e.VAlign, "style": "",
 		}
 	case *entity.EntMText:
 		return map[string]any{
@@ -1292,16 +1334,11 @@ func entityLineRaw(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.Ent
 		}
 		return row
 	case *entity.EntAttrib:
-		// 与 EntText 一致：halign/valign 非 0 时以 AlignPt 为对齐参考点，
-		// 否则 Insertion 只是边界角点，会导致 ATTRIB 文字错位/重叠。
-		x, y := e.Insertion.X, e.Insertion.Y
-		if (e.HAlign != 0 || e.VAlign != 0) && e.AlignPt != nil {
-			x, y = e.AlignPt.X, e.AlignPt.Y
-		}
+		x, y, halign := textAnchor(e.Insertion.X, e.Insertion.Y, e.AlignPt, e.HAlign, e.VAlign)
 		return map[string]any{
 			"type": "entity", "kind": "text", "layer": layer, "handle": fmt.Sprintf("%X", c.Handle),
 			"text": fixText(drawing.StripMTextFormat(e.Text)), "at": []float64{x, y},
-			"h": e.Height, "rot": e.Rotation, "halign": e.HAlign, "valign": e.VAlign, "style": "",
+			"h": e.Height, "rot": e.Rotation, "halign": halign, "valign": e.VAlign, "style": "",
 		}
 	case *entity.EntHatch:
 		loops := make([][][]float64, 0, len(e.Paths))

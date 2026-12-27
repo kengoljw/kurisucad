@@ -59,3 +59,63 @@ func TestAttribFallsBackToInsertion(t *testing.T) {
 		t.Fatalf("未设对齐时应取 Insertion，实际 at=%v", at)
 	}
 }
+
+// TestAttribFitCentersOnSpan 锁定 halign=5（Fit）语义：文字在
+// Insertion→AlignPt 跨度中心居中显示（立面索引符号里的数字/短横居半圆中央）。
+func TestAttribFitCentersOnSpan(t *testing.T) {
+	doc := &drawing.Document{Attribs: make(map[uint64]*entity.EntAttrib)}
+
+	a := &entity.EntAttrib{}
+	a.Handle = 0x26476
+	a.Text = "2"
+	a.Height = 4
+	a.HAlign = 5 // Fit
+	a.VAlign = 0
+	a.Insertion = entity.Point3{X: 796.273, Y: -675.998}
+	a.AlignPt = &entity.Point2{X: 801.073, Y: -675.998}
+	doc.Attribs[a.Handle] = a
+
+	row := entityLine(a, map[uint64]int{}, nil, nil, doc)
+	at := row["at"].([]float64)
+	if at[0] != 798.673 || at[1] != -675.998 {
+		t.Fatalf("Fit 应居中于跨度中心，实际 at=%v", at)
+	}
+	if row["halign"] != uint16(1) {
+		t.Fatalf("Fit 应输出 Center(1)，实际 %v", row["halign"])
+	}
+}
+
+// TestTextFitCentersOnSpan 单行 TEXT 的 Fit 语义与 ATTRIB 一致。
+func TestTextFitCentersOnSpan(t *testing.T) {
+	doc := &drawing.Document{Attribs: make(map[uint64]*entity.EntAttrib)}
+
+	tx := &entity.EntText{}
+	tx.Handle = 0x26480
+	tx.Text = "-"
+	tx.Height = 3.5
+	tx.HAlign = 5
+	tx.VAlign = 0
+	tx.Insertion = entity.Point3{X: 795.073, Y: -680.333}
+	tx.AlignPt = &entity.Point2{X: 802.273, Y: -680.333}
+
+	row := entityLine(tx, map[uint64]int{}, nil, nil, doc)
+	at := row["at"].([]float64)
+	if at[0] != 798.673 || at[1] != -680.333 {
+		t.Fatalf("TEXT Fit 应居中于跨度，实际 at=%v", at)
+	}
+	if row["halign"] != uint16(1) {
+		t.Fatalf("TEXT Fit 应输出 Center(1)，实际 %v", row["halign"])
+	}
+}
+
+// TestTextAnchorFallbacks AlignPt 缺失时 Fit 应回退为左对齐而不错位。
+func TestTextAnchorFallbacks(t *testing.T) {
+	x, y, h := textAnchor(10, 20, nil, 5, 0)
+	if x != 10 || y != 20 || h != 0 {
+		t.Fatalf("Fit 无第二点应回退 Insertion+Left，实际 %v %v %v", x, y, h)
+	}
+	x, y, h = textAnchor(10, 20, nil, 0, 1)
+	if x != 10 || y != 20 || h != 0 {
+		t.Fatalf("未对齐文字应取 Insertion，实际 %v %v %v", x, y, h)
+	}
+}
