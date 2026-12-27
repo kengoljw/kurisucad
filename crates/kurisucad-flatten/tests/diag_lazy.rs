@@ -1,11 +1,19 @@
 //! 临时诊断：检查真实样本的展平模式与拾取覆盖（K1 / t3）。
 //! 跑法：K1_NDJSON=/tmp/k1.ndjson cargo test -p kurisucad-flatten --test diag_lazy -- --nocapture
+//!
+//! 样本缺失时跳过（不报错）：CI 上没有本机 %TEMP% 里的诊断样本，这里不能当作回归门限。
 
 use kurisucad_core::Scene;
 
-fn load(path: &str) -> Scene {
-    let text = std::fs::read_to_string(path).unwrap();
-    kurisucad_scene::parse_scene(&text).unwrap()
+fn load(path: &str) -> Option<Scene> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("未查：{path}（{e}）→ 跳过诊断");
+            return None;
+        }
+    };
+    Some(kurisucad_scene::parse_scene(&text).unwrap())
 }
 
 #[test]
@@ -14,7 +22,10 @@ fn diag_t3() {
         let tmp = std::env::var("TEMP").unwrap_or_else(|_| "C:/Windows/Temp".into());
         format!("{}/t3.ndjson", tmp.replace('\\', "/"))
     });
-    let scene = load(&p);
+    let scene = match load(&p) {
+        Some(s) => s,
+        None => return,
+    };
     let flat = kurisucad_flatten::flatten(&scene);
     eprintln!(
         "polylines={} texts={} points={} fills={} lazy={:?} deduped={}",
@@ -36,7 +47,10 @@ fn diag_k1() {
         let tmp = std::env::var("TEMP").unwrap_or_else(|_| "C:/Windows/Temp".into());
         format!("{}/k1.ndjson", tmp.replace('\\', "/"))
     });
-    let scene = load(&p);
+    let scene = match load(&p) {
+        Some(s) => s,
+        None => return,
+    };
     let flat = kurisucad_flatten::flatten(&scene);
     eprintln!(
         "polylines={} texts={} points={} fills={} lazy={:?} deduped={}",

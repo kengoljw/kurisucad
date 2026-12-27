@@ -29,3 +29,6 @@
 {"date":"2026-12-26","doc":"record.md","ring":"留痕","what":"交互深化：AutoCAD框选(窗口/交叉)+选中虚线夹点风格(去外包框)+重叠菜单悬停预览+灰显/标亮解耦(每层独立色+线型线宽覆盖+置顶+已调整摘要+预设存取)+字体库扩充;68测试全过;fmt/Linux/package通过","by":"cindy"}
 {"date":"2026-12-27","doc":"maker-memory","ring":"留痕","what":"整理项目开发中用户多次提及的要点写入 Maker Memory：project 范围 8 条（视口剔除/帧缓存、绿色单文件夹、不许静默空图、浩辰真实样本回归、AutoCAD 交互语义、交付验证链、文档归口、格式路线）+ user 范围 1 条（大图纸稳定性优先）","by":"cindy"}
 {"date":"2026-12-27","doc":"maker-memory","ring":"留痕","what":"复核记忆写入：9 条全部读回校验通过（project 8 / user 1），project 重复项已删；并把「报已修好前必须真跑并写清验证方式」补进 project_kurisucad_delivery_verification.md（依据全局 feedback_no-false-fix-claims）","by":"cindy"}
+{"date": "2026-12-27", "doc": "README.md", "ring": "留痕", "what": "按记忆要求全面改写：对齐 kurisupdf 风格（品牌/徽章/功能/截图/快速上手/格式/下载/文档索引/许可）；把仓库结构、侧车协议、构建命令、CI 门禁归口到 docs/architecture.md，README 只留概览与链接，不再复制实现细节", "by": "cindy"}
+{"date": "2026-12-27", "doc": "architecture.md", "ring": "留痕", "what": "新建架构与构建文档：仓库结构（11 crate 清单）、侧车协议、不许静默空图、构建命令、package.ps1 流程、CI 门禁、引擎选型（go-cad 锁定）——承接 README 移出的实现细节", "by": "cindy"}
+{"date": "2026-12-27", "doc": "ci.yml", "ring": "留痕", "what": "修复 CI 持续失败：kurisucad-flatten 的 diag_lazy 临时诊断测试依赖本机 %TEMP% 外部样本（k1/t3.ndjson），CI 无此文件 → unwrap panic；改为样本缺失时打印并跳过（保留本机诊断能力，不再当回归门限）。cargo test --workspace --all-features 全过", "by": "cindy"}

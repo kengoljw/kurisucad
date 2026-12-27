@@ -57,40 +57,31 @@
 
 ## 支持的格式
 
+DWG / DXF 是基准，其余按分级推进（保真 / 近似 / 线稿预览 / 仅统计），详见 [格式扩展路线](docs/ROADMAP.md)：
+
 | 格式 | 状态 |
 | --- | --- |
 | DWG R9–R2018+（AC1004–AC1032；2018 年后未再换格式，2019–2027+ 同格式） | 支持，模型空间与布局 |
 | DXF ASCII / 二进制 | 支持 |
 | SketchUp `.skp`（VFF，常见 SketchUp 2017–2025） | 支持，转二维线稿（顶 / 前 / 侧 / 轴测四种投影） |
 | 三维网格 `.gltf` / `.glb` / `.obj` / `.stl` / `.ply` | 支持，3D 线框查看器（轨道相机，线框 / 点云） |
-| 天正 TCH / 浩辰等第三方自定义对象 | 带代理图形时按只读预览显示，否则提示导出 T3 / DXF（见 [docs/tianzheng-haochen.md](docs/tianzheng-haochen.md)） |
+| 天正 TCH / 浩辰等第三方自定义对象 | 带代理图形时按只读预览显示，否则提示导出 T3 / DXF（见 [天正与浩辰支持](docs/tianzheng-haochen.md)） |
 | 加密或损坏图纸 | 给出明确失败文案，不显示空窗口 |
-| DWF / DGN / RVT、Rhino `.3dm`、B-rep / 参数化 CAD（STEP / IGES / IFC） | 暂不支持，分阶段推进（见 [docs/ROADMAP.md](docs/ROADMAP.md)） |
+| DWF / DGN / RVT、Rhino `.3dm`、B-rep / 参数化 CAD（STEP / IGES / IFC） | 暂不支持，分阶段推进（见 [格式扩展路线](docs/ROADMAP.md)） |
 
 ## 下载
 
-前往 [Releases](https://github.com/kengoljw/kurisucad/releases/latest) 下载 `kurisucad-v0.5.0-win64.zip`，解压到任意目录，双击 `kurisucad.exe`。发布包只有两个可执行文件（`kurisucad.exe` 约 7.6 MB + `kurisuengine.exe` 约 5.4 MB），zip 约 5.8 MB；不需要安装，Windows 10 / 11（64 位）即可。
+前往 [Releases](https://github.com/kengoljw/kurisucad/releases/latest) 下载 `kurisucad-v*-win64.zip`，解压到任意目录，双击 `kurisucad.exe`。发布包只有两个可执行文件（`kurisucad.exe` 约 7.6 MB + `kurisuengine.exe` 约 5.4 MB），zip 约 5.8 MB；不需要安装，Windows 10 / 11（64 位）即可。
 
-## 从源码构建
+## 文档
 
-需要 Rust（stable，MSVC 工具链）和 Go 1.25+：
-
-```bash
-# 侧车（纯静态，只依赖 kernel32.dll）
-cd vendor-engine
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o ../kurisuengine.exe ./cmd/cadscene/
-
-# 主程序（release，静态 CRT）
-cargo build --release -p kurisucad-app --bin kurisucad
-
-# 一键打包到 dist\kurisucad-v0.5.0-win64.zip（含冒烟验证与体积门禁）
-powershell -ExecutionPolicy Bypass -File scripts\package.ps1
-```
-
-仓库结构：`crates/` 下 11 个 Rust crate（`kurisucad-core` 数据模型、`kurisucad-scene` NDJSON 解析、`kurisucad-engine` 侧车调度、`kurisucad-render` 几何离散、`kurisucad-flatten` 展平、`kurisucad-measure` 测量、`kurisucad-search` 查找、`kurisucad-skp` SketchUp 线稿、`kurisucad-mesh` 三维网格、`kurisucad-app` 界面、`kurisucad-cli` 无界面验证），`vendor-engine/` 是 go-cad 子树加 `cmd/cadscene`，`packaging/` 是使用说明、第三方声明和文件关联脚本。
-
-DWG/DXF 解码没有重写，用的是 Apache-2.0 的 [unitedrhino/go-cad](https://github.com/unitedrhino/go-cad)，锁定在 commit `37ad047`，`engine.json` 记录锁定的 commit 和 schema，启动时校验。侧车协议写死：参数直接 argv、路径只收绝对路径、stdout 只放数据、错误走 stderr 一行一个 JSON、退出码 `0/2/3/4/5/6` 分别对应成功 / 参数错 / 不支持 / 解析失败 / 空图 / 写盘失败。铁律是**不许静默空图**：`kurisucli verify` 把每张图分类成 `ok / empty_silent / empty / parse_failed / unsupported / timeout / engine_missing` 并输出 JSON 报告——内置 57 张 go-cad testdata 全部 `ok`，另有多组真实项目样本与社区样本的验证记录（见 [`docs/P1-verify-20261221.json`](docs/P1-verify-20261221.json)、[`docs/community-samples-verify-20261222.json`](docs/community-samples-verify-20261222.json)、[`docs/haochen-test/`](docs/haochen-test/)）。
+- [格式扩展路线](docs/ROADMAP.md) — DWG/DXF 基准，SKP、三维网格、B-rep 分阶段
+- [天正与浩辰支持](docs/tianzheng-haochen.md) — TCH 代理图形、导出 T3、XCLIP 与图层状态
+- [架构与构建](docs/architecture.md) — 仓库结构、侧车协议、构建命令、CI 门禁
+- [浩辰测试记录](docs/haochen-test/record.md) — 唯一权威的测试结论与证据
+- [SketchUp 线稿方案](docs/skp-lineart-方案.md) — `.skp → Scene` 的接口拆分
+- [使用说明](packaging/使用说明.txt) — 随包发布的最终用户文档
 
 ## 许可
 
-本仓库代码以 [Apache-2.0](LICENSE) 发布。第三方组件：go-cad（Apache-2.0，`vendor-engine/LICENSE`）、Rust 依赖（MIT / Apache-2.0）、界面图标路径取自 Tabler Icons / Lucide / Phosphor Icons（许可全文在 `packaging/LICENSES/`）。完整声明见 [`packaging/THIRD_PARTY_NOTICES.txt`](packaging/THIRD_PARTY_NOTICES.txt)，使用说明见 [`packaging/使用说明.txt`](packaging/使用说明.txt)。
+本仓库代码以 [Apache-2.0](LICENSE) 发布。第三方组件：go-cad（Apache-2.0，`vendor-engine/LICENSE`）、Rust 依赖（MIT / Apache-2.0）、界面图标路径取自 Tabler Icons / Lucide / Phosphor Icons（许可全文在 `packaging/LICENSES/`）。完整声明见 [`packaging/THIRD_PARTY_NOTICES.txt`](packaging/THIRD_PARTY_NOTICES.txt)。
