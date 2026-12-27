@@ -69,7 +69,7 @@
 
 ## 下载
 
-前往 [Releases](https://github.com/kengoljw/kurisucad/releases/latest) 下载 `cadview-v0.5.0-win64.zip`，解压到任意目录，双击 `cadview.exe`。发布包只有两个可执行文件（`cadview.exe` 约 7.6 MB + `gocad.exe` 约 5.4 MB），zip 约 5.8 MB；不需要安装，Windows 10 / 11（64 位）即可。
+前往 [Releases](https://github.com/kengoljw/kurisucad/releases/latest) 下载 `kurisucad-v0.5.0-win64.zip`，解压到任意目录，双击 `cadview.exe`。发布包只有两个可执行文件（`cadview.exe` 约 7.6 MB + `gocad.exe` 约 5.4 MB），zip 约 5.8 MB；不需要安装，Windows 10 / 11（64 位）即可。
 
 ## 从源码构建
 
@@ -83,7 +83,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o .
 # 主程序（release，静态 CRT）
 cargo build --release -p cv-app --bin cadview
 
-# 一键打包到 dist\cadview-v0.5.0-win64.zip（含冒烟验证与体积门禁）
+# 一键打包到 dist\kurisucad-v0.5.0-win64.zip（含冒烟验证与体积门禁）
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 

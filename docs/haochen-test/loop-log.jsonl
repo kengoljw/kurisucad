@@ -28,3 +28,4 @@
 {"date":"2026-12-26","doc":"record.md","ring":"留痕","what":"交互修复：惰性块拾取(逆变换+本地命中)+框选实体(Shift缩放)+多选(Vec<Selection>)+标亮重构(highlighted_layers+莫兰迪预设)+选中高亮美化；68测试全过含惰性回归；fmt/Linux/package通过","by":"cindy"}
 {"date":"2026-12-26","doc":"record.md","ring":"留痕","what":"交互深化：AutoCAD框选(窗口/交叉)+选中虚线夹点风格(去外包框)+重叠菜单悬停预览+灰显/标亮解耦(每层独立色+线型线宽覆盖+置顶+已调整摘要+预设存取)+字体库扩充;68测试全过;fmt/Linux/package通过","by":"cindy"}
 {"date":"2026-12-27","doc":"maker-memory","ring":"留痕","what":"整理项目开发中用户多次提及的要点写入 Maker Memory：project 范围 8 条（视口剔除/帧缓存、绿色单文件夹、不许静默空图、浩辰真实样本回归、AutoCAD 交互语义、交付验证链、文档归口、格式路线）+ user 范围 1 条（大图纸稳定性优先）","by":"cindy"}
+{"date":"2026-12-27","doc":"maker-memory","ring":"留痕","what":"复核记忆写入：9 条全部读回校验通过（project 8 / user 1），project 重复项已删；并把「报已修好前必须真跑并写清验证方式」补进 project_kurisucad_delivery_verification.md（依据全局 feedback_no-false-fix-claims）","by":"cindy"}

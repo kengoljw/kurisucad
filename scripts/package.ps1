@@ -63,7 +63,7 @@ if ($smokeCode -ne 0) { throw "打包冒烟失败：cv-cli verify 退出码 $smo
 
 $verLine = Select-String -Path (Join-Path $root "Cargo.toml") -Pattern '^version = "([^"]+)"' | Select-Object -First 1
 $version = "v" + $verLine.Matches[0].Groups[1].Value
-$zip = Join-Path $distRoot "cadview-$version-win64.zip"
+$zip = Join-Path $distRoot "kurisucad-$version-win64.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Get-ChildItem $pkg | Compress-Archive -DestinationPath $zip -CompressionLevel Optimal
 

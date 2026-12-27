@@ -42,7 +42,7 @@ jobs:
       with:
         name: cadview-win64
         path: |
-          dist/cadview-v*-win64.zip
+          dist/kurisucad-v*-win64.zip
           dist/cadview/
         if-no-files-found: error
 
