@@ -446,9 +446,11 @@ func (ts *Tessellator) appendEntityBody(out []Primitive, ent any, t Xform, depth
 			out = ts.appendEntityCtx(out, inner, child, depth+1, true, ts.ctxLayer, ts.ctxColor)
 		}
 		// 关联属性（文字位置在插入变换下的对应位置）
+		// ATTRIB 的 Insertion/AlignPt 已是所在空间（模型/图纸）的绝对坐标，
+		// 不属于块局部系，不能再叠加 INSERT 自身变换 child，否则双重变换错位。
 		for _, ah := range e.Attribs {
 			if a, ok := ts.Doc.Attribs[ah]; ok {
-				out = ts.appendEntityCtx(out, a, child, depth+1, true, ts.ctxLayer, ts.ctxColor)
+				out = ts.appendEntityCtx(out, a, t, depth+1, true, ts.ctxLayer, ts.ctxColor)
 			}
 		}
 		if sf := ts.Doc.BlockClips[e.Handle]; sf != nil && len(out) > clipStart {

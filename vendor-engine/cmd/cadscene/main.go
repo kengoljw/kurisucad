@@ -1292,9 +1292,15 @@ func entityLineRaw(ent any, layerIndex map[uint64]int, v2 map[uint64]*entity.Ent
 		}
 		return row
 	case *entity.EntAttrib:
+		// 与 EntText 一致：halign/valign 非 0 时以 AlignPt 为对齐参考点，
+		// 否则 Insertion 只是边界角点，会导致 ATTRIB 文字错位/重叠。
+		x, y := e.Insertion.X, e.Insertion.Y
+		if (e.HAlign != 0 || e.VAlign != 0) && e.AlignPt != nil {
+			x, y = e.AlignPt.X, e.AlignPt.Y
+		}
 		return map[string]any{
 			"type": "entity", "kind": "text", "layer": layer, "handle": fmt.Sprintf("%X", c.Handle),
-			"text": fixText(drawing.StripMTextFormat(e.Text)), "at": []float64{e.Insertion.X, e.Insertion.Y},
+			"text": fixText(drawing.StripMTextFormat(e.Text)), "at": []float64{x, y},
 			"h": e.Height, "rot": e.Rotation, "halign": e.HAlign, "valign": e.VAlign, "style": "",
 		}
 	case *entity.EntHatch:
