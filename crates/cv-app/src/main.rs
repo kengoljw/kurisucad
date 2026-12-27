@@ -835,13 +835,14 @@ impl CadviewApp {
         }
         let Some((tab_id, file, layout)) = self.active().and_then(|t| {
             t.file.as_ref().map(|f| {
-                let layout = if sheets {
-                    None
-                } else {
-                    t.layout
-                        .and_then(|i| t.scene.as_ref().and_then(|s| s.layouts.get(i)))
-                        .map(|l| l.name.clone())
-                };
+                let layout = t
+                    .layout
+                    .and_then(|i| t.scene.as_ref().and_then(|s| s.layouts.get(i)))
+                    .map(|l| l.name.clone());
+                // 拆图导出按图纸空间（布局）走：多张图通常画在图纸空间（一个
+                // 布局一张图、或一个布局多张图），模型空间图框拆图只作回退——
+                // 当前在布局页签时导出该布局；在模型页签时 layout=None，侧车
+                // 走模型空间 DetectSheets。
                 (t.id, f.clone(), layout)
             })
         }) else {

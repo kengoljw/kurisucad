@@ -329,7 +329,11 @@ pub(crate) fn export_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
     if mi(
         ui,
         "pages",
-        "导出拆图 PDF（模型空间图框多页）…",
+        if st.in_layout {
+            "导出拆图 PDF（当前布局按图框多页）…"
+        } else {
+            "导出拆图 PDF（模型空间按图框多页）…"
+        },
         false,
         st.can_export,
     ) {

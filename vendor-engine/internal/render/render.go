@@ -33,6 +33,11 @@ type RenderOptions struct {
 	PaperHeightMM float64
 	// ScaleDenom 比例尺分母（1:N，图纸单位按毫米）；0 表示自动适配图幅
 	ScaleDenom float64
+	// PaperSpace 图框检测的图纸空间（布局）模式：布局标题栏块是 A 系
+	// 毫米幅面（A4 210×297 ~ A2 420×594），最短边远小于模型空间口径
+	// sheetMinSide，须放宽图框最短边下界并把视口内容计入密度样本。
+	// 由渲染入口在文档为布局（--layout）时置位。
+	PaperSpace bool
 }
 
 // 渲染像素尺寸硬上限：防一张恶意图纸（--width 超大或纵横比极端）申请到 PB 级内存。

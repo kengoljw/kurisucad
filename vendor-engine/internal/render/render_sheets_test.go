@@ -289,6 +289,39 @@ func TestDetectSheetsOverlapDedup(t *testing.T) {
 	}
 }
 
+func TestDetectSheetsPaperSpaceMode(t *testing.T) {
+	// 图纸空间（布局）图框是 A 系毫米幅面：A3 420×297 最短边 297 远低于
+	// 模型空间口径 sheetMinSide=500，用模型口径会把整块布局图框全部滤掉。
+	doc := buildSheetDoc(t, []struct {
+		h        uint64
+		name     string
+		title    string
+		offset   [2]float64
+		W, hgt   float64
+		scale    float64
+		rotation float64
+	}{
+		{h: 0xA1, name: "A3横", title: "家具立面图", offset: [2]float64{0, 0}, W: 420, hgt: 297, scale: 1},
+		{h: 0xA2, name: "A3竖", title: "首层平面图", offset: [2]float64{420, 0}, W: 297, hgt: 420, scale: 1},
+	})
+	// 模型空间口径：A3 图框全部被 sheetMinSide 滤掉 → 兜底整图
+	if s := DetectSheetsMode(doc, false); len(s) != 1 || s[0].Name != "整图" {
+		t.Fatalf("模型口径不应识别 A3 图框: %+v", s)
+	}
+	// 图纸空间口径：识别全部图框
+	sheets := DetectSheetsMode(doc, true)
+	if len(sheets) != 2 {
+		t.Fatalf("图纸空间口径应识别 2 张 A3 图框，实际 %d：%+v", len(sheets), sheets)
+	}
+	names := map[string]bool{}
+	for _, s := range sheets {
+		names[s.Name] = true
+	}
+	if !names["家具立面图"] || !names["首层平面图"] {
+		t.Fatalf("图名错误: %+v", names)
+	}
+}
+
 func TestDetectSheetsFallbackNoInsert(t *testing.T) {
 	// 纯图元模型空间（无 INSERT）→ 兜底整图单张
 	doc := &drawing.Document{

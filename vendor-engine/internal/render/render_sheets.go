@@ -74,7 +74,14 @@ const (
 	// 排列信号才入选。
 	sheetRatioLongMax = 3.2
 	// sheetMinSide 图框最短边下界（世界单位）：排除普通符号/设备块。
+	// 模型空间图框按毫米绘制且尺度大；图纸空间（布局）里的标题栏块
+	// 是标准 A 系毫米幅面——A4 210×297、A3 297×420、A2 420×594，最短边
+	// 远小于 500，若沿用模型空间口径会把整块布局图框全部滤掉（导出拆图
+	// PDF 永远只有「整图」一页）。
 	sheetMinSide = 500
+	// sheetMinSidePaper 图纸空间（布局）图框最短边下界：A4 竖版最短边 210，
+	// 留足余量取 150；同时足以排除布局内的立面索引/设备符号块（数十单位）。
+	sheetMinSidePaper = 150.0
 	// sheetOverlapFrac 重叠判定：相交面积超过较小框面积的该比例视为
 	// 同一区域（贪心保留面积更大者）。
 	sheetOverlapFrac = 0.3
@@ -192,10 +199,17 @@ const (
 // 残余内容网格密度聚类产出补充 Sheet，名字与标准框可区分（最大字号
 // 文本或"补充区域 N"）。
 func DetectSheets(doc *drawing.Document) []Sheet {
+	return DetectSheetsMode(doc, false)
+}
+
+// DetectSheetsMode 图框检测：paperSpace=true 时对图纸空间（布局）文档检测。
+// 布局标题栏块是 A 系毫米幅面（A4 210×297 ~ A2 420×594），最短边远小于
+// 模型空间口径 sheetMinSide，用模型口径会把整块布局图框全部滤掉。
+func DetectSheetsMode(doc *drawing.Document, paperSpace bool) []Sheet {
 	if doc == nil {
 		return nil
 	}
-	sd := newSheetDetector(doc)
+	sd := newSheetDetectorMode(doc, paperSpace)
 	cands := sd.candidates()
 	if len(cands) == 0 {
 		return sd.fallbackWhole()
@@ -241,16 +255,28 @@ type sheetDetector struct {
 	modelTexts  []sheetTextLike                           // 模型空间直属文本（图名提取第二来源）
 	dots        [][2]float64                              // 模型空间直属实体代表点（内容密度与残余聚类共用）
 	dotText     map[[2]float64]struct{}                   // dots 中文本插入点集合（文字页/符号区判别）
+	paperSpace  bool                                      // 图纸空间（布局）模式：放宽图框最短边，视口内容计入密度
 }
 
 // newSheetDetector 构造检测器：buildVertexIndex 一次供全部块展开共用
 // （POLYLINE 顶点聚合），预算放宽防大块展开中途截断；直属文本清单
 // 供标题栏图名提取。
 func newSheetDetector(doc *drawing.Document) *sheetDetector {
+	return newSheetDetectorMode(doc, false)
+}
+
+// newSheetDetectorMode 构造检测器；paperSpace=true 表示对图纸空间（布局）
+// 文档做图框检测——布局标题栏块是 A 系毫米幅面（A4 210×297 ~ A2 420×594），
+// 最短边远小于模型空间口径 sheetMinSide，须放宽；且布局内容可能全部经
+// 视口（ExtraPrimitives）呈现，内容密度样本须并入。
+func newSheetDetectorMode(doc *drawing.Document, paperSpace bool) *sheetDetector {
 	ts := drawing.NewTessellator(doc)
 	ts.BuildVertexIndex()
 	ts.Budget = sheetDetectorBudget
 	dots := contentDots(doc)
+	if paperSpace {
+		dots = append(dots, extraPrimDots(doc.ExtraPrimitives)...)
+	}
 	return &sheetDetector{
 		doc:         doc,
 		ts:          ts,
@@ -260,7 +286,24 @@ func newSheetDetector(doc *drawing.Document) *sheetDetector {
 		modelTexts:  collectModelTexts(doc),
 		dots:        dots,
 		dotText:     textDotSet(doc),
+		paperSpace:  paperSpace,
 	}
+}
+
+// extraPrimDots 布局视口内容（ExtraPrimitives）的代表点：图框框内应落
+// 有视口呈现的模型内容，否则布局模式会把每个图框判为“无内容”而全部排除。
+func extraPrimDots(prims []drawing.Primitive) [][2]float64 {
+	var dots [][2]float64
+	for i := range prims {
+		p := &prims[i]
+		switch {
+		case len(p.Strokes) > 0:
+			dots = append(dots, [2]float64{p.Strokes[0].X1, p.Strokes[0].Y1})
+		case p.Lb.Tx != nil && p.Lb.Tx.HWorld > 0:
+			dots = append(dots, [2]float64{p.Lb.X, p.Lb.Y})
+		}
+	}
+	return dots
 }
 
 // textDotSet 直属文本插入点集合（与 contentDots 同源同坐标，浮点精确
@@ -350,6 +393,10 @@ func (sd *sheetDetector) candidates() []sheetCand {
 	}
 	var blockOrder []uint64
 	byBlock := map[uint64]*insts{}
+	minSide := float64(sheetMinSide)
+	if sd.paperSpace {
+		minSide = sheetMinSidePaper
+	}
 	for _, ent := range sd.doc.ModelSpace {
 		ins, ok := ent.(*entity.EntInsert)
 		if !ok {
@@ -367,7 +414,7 @@ func (sd *sheetDetector) candidates() []sheetCand {
 		if w <= 0 || h <= 0 {
 			continue
 		}
-		if math.Min(w, h) < sheetMinSide {
+		if math.Min(w, h) < minSide {
 			continue
 		}
 		ratio := math.Max(w, h) / math.Min(w, h)
@@ -1449,7 +1496,17 @@ func principalRange(sorted []float64, lo, hi float64) (float64, float64) {
 // sheetViewport 图框包围盒 → 渲染视口：外扩 sheetViewportMargin 边距，
 // 零尺寸退化兜底（与 RenderPNG 的边距口径一致）。
 func sheetViewport(b [4]float64) drawing.Box2 {
+	return sheetViewportMode(b, false)
+}
+
+// sheetViewportMode 图框包围盒 → 渲染视口：模型空间图框间通常留缝，
+// 外扩 sheetViewportMargin 出图边距；图纸空间（布局）图框零间距平铺
+// （A3 图框挨着放），任何正外扩都会渗入相邻图框的标题栏内容，故取 0。
+func sheetViewportMode(b [4]float64, paperSpace bool) drawing.Box2 {
 	bb := drawing.Box2{MinX: b[0], MinY: b[1], MaxX: b[2], MaxY: b[3]}
+	if paperSpace {
+		return bb
+	}
 	marginX := (bb.MaxX - bb.MinX) * sheetViewportMargin
 	marginY := (bb.MaxY - bb.MinY) * sheetViewportMargin
 	if marginX == 0 && marginY == 0 {
@@ -1563,7 +1620,7 @@ func (sp *sheetPipeline) sheetWidthFor(vp drawing.Box2, sheet Sheet, width int) 
 // 控制，只统计达标率不自动重渲（整图全览张即走该路径不被放大）。
 // 返回 PNG 字节流、最终渲染宽度、文字清晰达标率（0~1）与自动重渲次数。
 func (sp *sheetPipeline) renderPNG(sheet Sheet, opts RenderOptions) ([]byte, int, float64, int, error) {
-	vp := sheetViewport(sheet.Box)
+	vp := sheetViewportMode(sheet.Box, opts.PaperSpace)
 	width := sp.sheetWidthFor(vp, sheet, opts.Width)
 	vw := vp.MaxX - vp.MinX
 	data, err := sp.renderPNGAt(vp, width, opts)
@@ -1668,7 +1725,7 @@ func sheetPixelsOK(vp drawing.Box2, width int) bool {
 // 序列化与整图 RenderSVG 同一发射器（文字 text 元素由查看器字体渲染）。
 // SVG 矢量无像素概念，清晰度自检与自动重渲不适用，返回名义宽度。
 func (sp *sheetPipeline) renderSVG(sheet Sheet, opts RenderOptions) ([]byte, int, error) {
-	vp := sheetViewport(sheet.Box)
+	vp := sheetViewportMode(sheet.Box, opts.PaperSpace)
 	width := sp.sheetWidthFor(vp, sheet, opts.Width)
 	vw := vp.MaxX - vp.MinX
 	vh := vp.MaxY - vp.MinY
@@ -1778,7 +1835,7 @@ func RenderAllSheets(doc *drawing.Document, opts RenderOptions, format string) (
 		return nil, fmt.Errorf("cad: 不支持的输出格式 %q（可选 png/svg）", format)
 	}
 	opts = normalizeSheetOptions(opts)
-	sheets := DetectSheets(doc)
+	sheets := DetectSheetsMode(doc, opts.PaperSpace)
 	sp := prepareSheets(doc)
 	if len(sheets) != 1 || sheets[0].Name != "整图" {
 		if b := quantileSheetBounds(sp.prims); !b.Invalid() {

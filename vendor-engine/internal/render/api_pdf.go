@@ -915,7 +915,7 @@ func RenderSheetPDF(doc *drawing.Document, sheet Sheet, opts RenderOptions) ([]b
 	}
 	opts = normalizeSheetOptions(opts)
 	sp := prepareSheets(doc)
-	vp := sheetViewport(sheet.Box)
+	vp := sheetViewportMode(sheet.Box, opts.PaperSpace)
 	width := sp.sheetWidthFor(vp, sheet, opts.Width)
 	content := renderPagePDF(sp, vp, width, opts, newPDFShaper(opts.FontPath), true)
 	w := &pdfWriter{}
@@ -938,7 +938,7 @@ func RenderSheetsPDF(doc *drawing.Document, opts RenderOptions) ([]byte, error) 
 	}
 	opts = normalizeSheetOptions(opts)
 	sp := prepareSheets(doc)
-	sheets := DetectSheets(doc)
+	sheets := DetectSheetsMode(doc, opts.PaperSpace)
 	if len(sheets) != 1 || sheets[0].Name != "整图" {
 		if b := quantileSheetBounds(sp.prims); !b.Invalid() {
 			// 全览覆盖全部图框的并集（含兜底切分区）：quantile 分位窗口
@@ -966,7 +966,7 @@ func RenderSheetsPDF(doc *drawing.Document, opts RenderOptions) ([]byte, error) 
 	// 相当；阶段二过滤后即可回收）
 	pages := make([]pdfPageOut, 0, len(sheets))
 	for _, s := range sheets {
-		vp := sheetViewport(s.Box)
+		vp := sheetViewportMode(s.Box, opts.PaperSpace)
 		width := sp.sheetWidthFor(vp, s, opts.Width)
 		// 全览张未显式指定宽度时钳到 SheetDefaultWidth（口径同
 		// RenderAllSheets：全览是预览定位，不参与自适应放大）

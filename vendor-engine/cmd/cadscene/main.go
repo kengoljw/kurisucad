@@ -501,6 +501,7 @@ func cmdRender(args []string) {
 		PaperWidthMM:  paperW,
 		PaperHeightMM: paperH,
 		ScaleDenom:    scaleDenom,
+		PaperSpace:    layoutName != "",
 	}
 	ext := strings.ToLower(filepath.Ext(out))
 	switch {
