@@ -774,124 +774,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
-name = "cv-app"
-version = "0.5.0"
-dependencies = [
- "cv-core",
- "cv-engine",
- "cv-flatten",
- "cv-measure",
- "cv-mesh",
- "cv-render",
- "cv-scene",
- "cv-search",
- "cv-skp",
- "eframe",
- "image",
- "lyon_path",
- "lyon_tessellation",
- "rfd",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "cv-cli"
-version = "0.5.0"
-dependencies = [
- "clap",
- "cv-core",
- "cv-engine",
- "cv-mesh",
- "cv-scene",
- "openskp",
- "serde_json",
-]
-
-[[package]]
-name = "cv-core"
-version = "0.5.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "cv-engine"
-version = "0.5.0"
-dependencies = [
- "cv-core",
- "cv-mesh",
- "image",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "cv-flatten"
-version = "0.5.0"
-dependencies = [
- "cv-core",
- "cv-render",
- "cv-scene",
-]
-
-[[package]]
-name = "cv-measure"
-version = "0.5.0"
-dependencies = [
- "cv-core",
-]
-
-[[package]]
-name = "cv-mesh"
-version = "0.5.0"
-dependencies = [
- "base64 0.22.1",
- "cv-core",
- "glam",
- "gltf",
- "ply-rs",
- "serde",
- "serde_json",
- "stl_io",
- "tobj",
-]
-
-[[package]]
-name = "cv-render"
-version = "0.5.0"
-dependencies = [
- "cv-core",
-]
-
-[[package]]
-name = "cv-scene"
-version = "0.5.0"
-dependencies = [
- "cv-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "cv-search"
-version = "0.5.0"
-dependencies = [
- "cv-core",
-]
-
-[[package]]
-name = "cv-skp"
-version = "0.5.0"
-dependencies = [
- "cv-core",
- "openskp",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1869,6 +1751,124 @@ dependencies = [
  "euclid",
  "polycool",
  "smallvec",
+]
+
+[[package]]
+name = "kurisucad-app"
+version = "0.5.0"
+dependencies = [
+ "eframe",
+ "image",
+ "kurisucad-core",
+ "kurisucad-engine",
+ "kurisucad-flatten",
+ "kurisucad-measure",
+ "kurisucad-mesh",
+ "kurisucad-render",
+ "kurisucad-scene",
+ "kurisucad-search",
+ "kurisucad-skp",
+ "lyon_path",
+ "lyon_tessellation",
+ "rfd",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kurisucad-cli"
+version = "0.5.0"
+dependencies = [
+ "clap",
+ "kurisucad-core",
+ "kurisucad-engine",
+ "kurisucad-mesh",
+ "kurisucad-scene",
+ "openskp",
+ "serde_json",
+]
+
+[[package]]
+name = "kurisucad-core"
+version = "0.5.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kurisucad-engine"
+version = "0.5.0"
+dependencies = [
+ "image",
+ "kurisucad-core",
+ "kurisucad-mesh",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kurisucad-flatten"
+version = "0.5.0"
+dependencies = [
+ "kurisucad-core",
+ "kurisucad-render",
+ "kurisucad-scene",
+]
+
+[[package]]
+name = "kurisucad-measure"
+version = "0.5.0"
+dependencies = [
+ "kurisucad-core",
+]
+
+[[package]]
+name = "kurisucad-mesh"
+version = "0.5.0"
+dependencies = [
+ "base64 0.22.1",
+ "glam",
+ "gltf",
+ "kurisucad-core",
+ "ply-rs",
+ "serde",
+ "serde_json",
+ "stl_io",
+ "tobj",
+]
+
+[[package]]
+name = "kurisucad-render"
+version = "0.5.0"
+dependencies = [
+ "kurisucad-core",
+]
+
+[[package]]
+name = "kurisucad-scene"
+version = "0.5.0"
+dependencies = [
+ "kurisucad-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kurisucad-search"
+version = "0.5.0"
+dependencies = [
+ "kurisucad-core",
+]
+
+[[package]]
+name = "kurisucad-skp"
+version = "0.5.0"
+dependencies = [
+ "kurisucad-core",
+ "openskp",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

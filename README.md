@@ -15,7 +15,7 @@
   <a href="https://github.com/kengoljw/kurisucad/releases/latest"><img src="https://img.shields.io/badge/%E7%BB%BF%E8%89%B2%E7%89%88-%E5%85%8D%E5%AE%89%E8%A3%85-brightgreen" alt="绿色版，免安装"></a>
 </p>
 
-甲方发来一张 DWG，你只想先看看它长什么样：不用装 AutoCAD，不用登录账号，也不用把图纸传到谁的云上。KURISUcad 把这件事做成一个绿色文件夹——解压，双击 `cadview.exe`，图纸就开了。
+甲方发来一张 DWG，你只想先看看它长什么样：不用装 AutoCAD，不用登录账号，也不用把图纸传到谁的云上。KURISUcad 把这件事做成一个绿色文件夹——解压，双击 `kurisucad.exe`，图纸就开了。
 
 ## 功能一览
 
@@ -69,7 +69,7 @@
 
 ## 下载
 
-前往 [Releases](https://github.com/kengoljw/kurisucad/releases/latest) 下载 `kurisucad-v0.5.0-win64.zip`，解压到任意目录，双击 `cadview.exe`。发布包只有两个可执行文件（`cadview.exe` 约 7.6 MB + `gocad.exe` 约 5.4 MB），zip 约 5.8 MB；不需要安装，Windows 10 / 11（64 位）即可。
+前往 [Releases](https://github.com/kengoljw/kurisucad/releases/latest) 下载 `kurisucad-v0.5.0-win64.zip`，解压到任意目录，双击 `kurisucad.exe`。发布包只有两个可执行文件（`kurisucad.exe` 约 7.6 MB + `kurisuengine.exe` 约 5.4 MB），zip 约 5.8 MB；不需要安装，Windows 10 / 11（64 位）即可。
 
 ## 从源码构建
 
@@ -78,18 +78,18 @@
 ```bash
 # 侧车（纯静态，只依赖 kernel32.dll）
 cd vendor-engine
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o ../gocad.exe ./cmd/cadscene/
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o ../kurisuengine.exe ./cmd/cadscene/
 
 # 主程序（release，静态 CRT）
-cargo build --release -p cv-app --bin cadview
+cargo build --release -p kurisucad-app --bin kurisucad
 
 # 一键打包到 dist\kurisucad-v0.5.0-win64.zip（含冒烟验证与体积门禁）
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
-仓库结构：`crates/` 下 11 个 Rust crate（`cv-core` 数据模型、`cv-scene` NDJSON 解析、`cv-engine` 侧车调度、`cv-render` 几何离散、`cv-flatten` 展平、`cv-measure` 测量、`cv-search` 查找、`cv-skp` SketchUp 线稿、`cv-mesh` 三维网格、`cv-app` 界面、`cv-cli` 无界面验证），`vendor-engine/` 是 go-cad 子树加 `cmd/cadscene`，`packaging/` 是使用说明、第三方声明和文件关联脚本。
+仓库结构：`crates/` 下 11 个 Rust crate（`kurisucad-core` 数据模型、`kurisucad-scene` NDJSON 解析、`kurisucad-engine` 侧车调度、`kurisucad-render` 几何离散、`kurisucad-flatten` 展平、`kurisucad-measure` 测量、`kurisucad-search` 查找、`kurisucad-skp` SketchUp 线稿、`kurisucad-mesh` 三维网格、`kurisucad-app` 界面、`kurisucad-cli` 无界面验证），`vendor-engine/` 是 go-cad 子树加 `cmd/cadscene`，`packaging/` 是使用说明、第三方声明和文件关联脚本。
 
-DWG/DXF 解码没有重写，用的是 Apache-2.0 的 [unitedrhino/go-cad](https://github.com/unitedrhino/go-cad)，锁定在 commit `37ad047`，`engine.json` 记录锁定的 commit 和 schema，启动时校验。侧车协议写死：参数直接 argv、路径只收绝对路径、stdout 只放数据、错误走 stderr 一行一个 JSON、退出码 `0/2/3/4/5/6` 分别对应成功 / 参数错 / 不支持 / 解析失败 / 空图 / 写盘失败。铁律是**不许静默空图**：`cv-cli verify` 把每张图分类成 `ok / empty_silent / empty / parse_failed / unsupported / timeout / engine_missing` 并输出 JSON 报告——内置 57 张 go-cad testdata 全部 `ok`，另有多组真实项目样本与社区样本的验证记录（见 [`docs/P1-verify-20261221.json`](docs/P1-verify-20261221.json)、[`docs/community-samples-verify-20261222.json`](docs/community-samples-verify-20261222.json)、[`docs/haochen-test/`](docs/haochen-test/)）。
+DWG/DXF 解码没有重写，用的是 Apache-2.0 的 [unitedrhino/go-cad](https://github.com/unitedrhino/go-cad)，锁定在 commit `37ad047`，`engine.json` 记录锁定的 commit 和 schema，启动时校验。侧车协议写死：参数直接 argv、路径只收绝对路径、stdout 只放数据、错误走 stderr 一行一个 JSON、退出码 `0/2/3/4/5/6` 分别对应成功 / 参数错 / 不支持 / 解析失败 / 空图 / 写盘失败。铁律是**不许静默空图**：`kurisucli verify` 把每张图分类成 `ok / empty_silent / empty / parse_failed / unsupported / timeout / engine_missing` 并输出 JSON 报告——内置 57 张 go-cad testdata 全部 `ok`，另有多组真实项目样本与社区样本的验证记录（见 [`docs/P1-verify-20261221.json`](docs/P1-verify-20261221.json)、[`docs/community-samples-verify-20261222.json`](docs/community-samples-verify-20261222.json)、[`docs/haochen-test/`](docs/haochen-test/)）。
 
 ## 许可
 

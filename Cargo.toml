@@ -1,17 +1,17 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/cv-core",
-    "crates/cv-scene",
-    "crates/cv-engine",
-    "crates/cv-render",
-    "crates/cv-flatten",
-    "crates/cv-measure",
-    "crates/cv-search",
-    "crates/cv-app",
-    "crates/cv-cli",
-    "crates/cv-skp",
-    "crates/cv-mesh",
+    "crates/kurisucad-core",
+    "crates/kurisucad-scene",
+    "crates/kurisucad-engine",
+    "crates/kurisucad-render",
+    "crates/kurisucad-flatten",
+    "crates/kurisucad-measure",
+    "crates/kurisucad-search",
+    "crates/kurisucad-app",
+    "crates/kurisucad-cli",
+    "crates/kurisucad-skp",
+    "crates/kurisucad-mesh",
 ]
 
 [workspace.package]

@@ -1,0 +1,10 @@
+[package]
+name = "kurisucad-flatten"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kurisucad-core = { path = "../kurisucad-core" }
+kurisucad-scene = { path = "../kurisucad-scene" }
+kurisucad-render = { path = "../kurisucad-render" }

@@ -1,12 +1,12 @@
 @echo off
-rem 把 DWG/DXF 文件关联到本目录的 cadview.exe
+rem 把 DWG/DXF 文件关联到本目录的 kurisucad.exe
 rem 只写当前用户的 HKCU，不需要管理员权限。
 rem 首次注册前会把 HKCU 下 .dwg/.dxf 的原默认值备份到 data\assoc-backup.txt，
 rem 之后用「取消文件关联.bat」可还原，不丢失原有天正/中望等关联。
 setlocal
-set "EXE=%~dp0cadview.exe"
+set "EXE=%~dp0kurisucad.exe"
 if not exist "%EXE%" (
-  echo 找不到 cadview.exe，请把本脚本与 cadview.exe 放在同一目录。
+  echo 找不到 kurisucad.exe，请把本脚本与 kurisucad.exe 放在同一目录。
   pause
   exit /b 1
 )

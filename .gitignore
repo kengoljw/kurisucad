@@ -3,7 +3,7 @@
 **/*.rs.bk
 
 # 侧车构建产物（用脚本重建，不入库）
-/gocad.exe
+/kurisuengine.exe
 
 # go-cad vendored 子树（保留源码，忽略其构建缓存与二进制）
 /vendor-engine/vendor/

@@ -24,26 +24,26 @@ jobs:
     - name: 构建 Go 侧车
       run: |
         cd vendor-engine
-        go build -trimpath -ldflags "-s -w" -o ../gocad.exe ./cmd/cadscene
+        go build -trimpath -ldflags "-s -w" -o ../kurisuengine.exe ./cmd/cadscene
     - name: 构建 Rust 主程序与 CLI
       run: |
-        cargo build --release -p cv-app --bin cadview
-        cargo build --release -p cv-cli --bin cv-cli
+        cargo build --release -p kurisucad-app --bin kurisucad
+        cargo build --release -p kurisucad-cli --bin kurisucli
     - name: Rust workspace 测试
       run: cargo test --workspace --all-features
     - name: Go 单元测试
       run: cd vendor-engine; go test ./internal/...
     - name: 打包 + 冒烟 + 体积门禁
       run: powershell -ExecutionPolicy Bypass -File scripts/package.ps1
-    - name: cv-cli 验证样本
-      run: ./target/release/cv-cli.exe verify vendor-engine/testdata/arc_2004.dwg --timeout 60
+    - name: kurisucli 验证样本
+      run: ./target/release/kurisucli.exe verify vendor-engine/testdata/arc_2004.dwg --timeout 60
     - name: 上传构建产物
       uses: actions/upload-artifact@v4
       with:
-        name: cadview-win64
+        name: kurisucad-win64
         path: |
           dist/kurisucad-v*-win64.zip
-          dist/cadview/
+          dist/kurisucad/
         if-no-files-found: error
 
   linux:

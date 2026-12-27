@@ -1,11 +1,11 @@
-// cadscene 是 cadview 的侧车命令：把 go-cad 解析出的场景导出为 NDJSON，
+// cadscene 是 kurisucad 的侧车命令：把 go-cad 解析出的场景导出为 NDJSON，
 // 供 Rust 主进程流式消费。协议见 DEV-DESIGN §5.4。
 //
 // 命令：
 //
-//	gocad.exe version --json         输出引擎版本与能力
-//	gocad.exe scene <input> --out <scene.ndjson>
-//	gocad.exe render <input> --out <file.png|svg|pdf> [--width 2048] [--sheets]
+//	kurisuengine.exe version --json         输出引擎版本与能力
+//	kurisuengine.exe scene <input> --out <scene.ndjson>
+//	kurisuengine.exe render <input> --out <file.png|svg|pdf> [--width 2048] [--sheets]
 //	    [--layout NAME] [--window x1,y1,x2,y2] [--paper WxH(mm)] [--scale 1:N]
 //
 // 通用规则：stdout 只放数据；错误走 stderr 一行 JSON；退出码契约见下。
@@ -34,7 +34,7 @@ const (
 	schema     = 1
 )
 
-// 退出码契约（与 cv-engine 对齐）。
+// 退出码契约（与 kurisucad-engine 对齐）。
 const (
 	exitOk          = 0
 	exitBadArgs     = 2

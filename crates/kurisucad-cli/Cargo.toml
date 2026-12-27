@@ -1,0 +1,18 @@
+[package]
+name = "kurisucad-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kurisucli"
+path = "src/main.rs"
+
+[dependencies]
+kurisucad-core = { path = "../kurisucad-core" }
+kurisucad-scene = { path = "../kurisucad-scene" }
+kurisucad-engine = { path = "../kurisucad-engine" }
+clap.workspace = true
+serde_json.workspace = true
+openskp = "1.11.0"
+kurisucad-mesh = { path = "../kurisucad-mesh", default-features = false, features = ["all"] }

@@ -12,7 +12,7 @@
 ## 实测样本
 
 - 用户提供的浩辰保存总图 `2023610-R#-XBGF.dwg`（AC1018，23.8 MB，95,550 实体，2,515 图层，
-  5 个图框）：`cv-cli verify` 判定 ok，能够正常渲染；CLASSES 段含
+  5 个图框）：`kurisucli verify` 判定 ok，能够正常渲染；CLASSES 段含
   `TCH_DBCONFIG / TCH_GROUPIDCONFIG`（天正配置类）与 AEC 跟踪类名，实体均为标准图元。
   多图框分散在不同坐标区，程序初始按图元最多的主图框取景，其余图框可在信息面板点击跳转。
 
@@ -24,7 +24,7 @@
 - 状态栏：
   - 检测到天正类对象：`含天正对象，请导 T3 或 DXF`
   - 有代理对象但没带代理图形：`含代理对象但未保存代理图形，请导 T3 或 DXF`
-- `cv-cli verify` 的 `by_kind` 里能看到 `proxy` / `proxy_empty` / `proxy_entities` /
+- `kurisucli verify` 的 `by_kind` 里能看到 `proxy` / `proxy_empty` / `proxy_entities` /
   `proxy_rendered` / `tch_classes` 统计。
 
 ## 兼容性补齐记录（2026-12-25）
@@ -40,7 +40,7 @@
 ## 块参照裁切（XCLIP）与图层状态（2026-12-25）
 
 - **XCLIP 块参照裁切**：浩辰/天正图纸大量使用块参照空间裁剪（`ACAD_FILTER` 扩展字典 →
-  `SPATIAL` → `SPATIAL_FILTER` 对象）。`gocad.exe` 现在按 LibreDWG dwg2.spec 解码
+  `SPATIAL` → `SPATIAL_FILTER` 对象）。`kurisuengine.exe` 现在按 LibreDWG dwg2.spec 解码
   `SPATIAL_FILTER`，从扩展字典图关联到 INSERT，并在场景 NDJSON 的 `insert` 行输出
   `clip` 世界坐标裁剪多边形；侧车渲染（PNG/SVG/PDF）、图框检测和主程序交互渲染
   （含惰性块实例缓存）都会把块内几何/文字裁剪到该多边形内。铺装填充块不再溢出到
@@ -61,7 +61,7 @@
 
 天正/浩辰保存图纸时若开启「保存代理图形」，DWG 的自定义对象里会带一段
 ODA 规范第 29 章的图形分块流（直线/多段线/圆/圆弧/文字等）。
-`gocad.exe` 会把它解码成普通图元，按对象所在图层显示（带真彩覆盖色），
+`kurisuengine.exe` 会把它解码成普通图元，按对象所在图层显示（带真彩覆盖色），
 但这份预览**不能编辑、文字不一定可搜索**；需要精确内容请导出 T3。
 
 ## 怎么导出 T3
