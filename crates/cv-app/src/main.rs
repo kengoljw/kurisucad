@@ -6465,19 +6465,23 @@ fn draw_layout_viewports(
         let s1 = view.world_to_screen([vp.bbox[2], vp.bbox[1]]);
         let p0 = Pos2::new(center.x + s0[0], center.y + s0[1]);
         let p1 = Pos2::new(center.x + s1[0], center.y + s1[1]);
-        let vrect = Rect::from_two_pos(p0, p1).intersect(rect);
+        // 完整视口矩形（未裁剪）：内容投影的比例、中心和查询范围必须用它。
+        // 若用裁剪后的 vrect，视口部分出界或大于画布时高度被截断，
+        // model_scale 变小，视口内模型内容被压扁——滚动/缩放时比例漂移。
+        let full = Rect::from_two_pos(p0, p1);
+        let vrect = full.intersect(rect);
         if vrect.width() <= 2.0 || vrect.height() <= 2.0 {
             continue;
         }
         let frame_color = adapt_color(rgb_of(vp.layer, vp.color), dark);
         if vp.view_size > 0.0 {
-            let model_scale = (vrect.height() as f64 / vp.view_size).max(1e-12);
+            let model_scale = (full.height() as f64 / vp.view_size).max(1e-12);
             let mview = View {
                 center: vp.view_ctr,
                 scale: model_scale,
             };
-            let mcenter = vrect.center();
-            let half_w = vrect.width() as f64 / 2.0 / model_scale;
+            let mcenter = full.center();
+            let half_w = full.width() as f64 / 2.0 / model_scale;
             let half_h = vp.view_size / 2.0;
             let mbbox = [
                 vp.view_ctr[0] - half_w,
