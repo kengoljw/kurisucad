@@ -274,12 +274,7 @@ pub fn clip_segment_2d(
     let dy = y2 - y1;
     let mut t0 = 0.0f32;
     let mut t1 = 1.0f32;
-    let tests = [
-        (-dx, x1),
-        (dx, w - x1),
-        (-dy, y1),
-        (dy, h - y1),
-    ];
+    let tests = [(-dx, x1), (dx, w - x1), (-dy, y1), (dy, h - y1)];
     for (p, q) in tests {
         if p == 0.0 {
             if q < 0.0 {
@@ -310,4 +305,3 @@ pub fn clip_segment_2d(
     let ey = y1 + t1 * dy;
     Some((cx, cy, ex, ey))
 }
-

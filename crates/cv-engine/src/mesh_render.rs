@@ -102,7 +102,9 @@ impl std::str::FromStr for MeshRenderMode {
             "solid" => Ok(MeshRenderMode::Solid),
             "wireframe" | "wire" => Ok(MeshRenderMode::Wireframe),
             "mixed" => Ok(MeshRenderMode::Mixed),
-            _ => Err(format!("未知渲染模式 {s}（可用 solid / wireframe / mixed）")),
+            _ => Err(format!(
+                "未知渲染模式 {s}（可用 solid / wireframe / mixed）"
+            )),
         }
     }
 }
@@ -113,19 +115,17 @@ pub fn run_mesh_render(
     out: &Path,
     opts: &MeshRenderOptions,
 ) -> Result<(), EngineError> {
-
-
     let ext = input
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
-    let is_mesh = matches!(
-        ext.as_str(),
-        "gltf" | "glb" | "obj" | "stl" | "ply"
-    );
+    let is_mesh = matches!(ext.as_str(), "gltf" | "glb" | "obj" | "stl" | "ply");
     if !is_mesh {
-        return Err(EngineError::new(crate::ErrorKind::Unsupported, "不是网格文件"));
+        return Err(EngineError::new(
+            crate::ErrorKind::Unsupported,
+            "不是网格文件",
+        ));
     }
 
     let scene = cv_mesh::import(input, cv_mesh::FeaturesHint::default())
@@ -299,19 +299,16 @@ pub fn run_mesh_render(
     Ok(())
 }
 
-fn project_screen(
-    p: &[f64; 3],
-    f: f64,
-    aspect: f64,
-    width: u32,
-    height: u32,
-) -> (f64, f64) {
+fn project_screen(p: &[f64; 3], f: f64, aspect: f64, width: u32, height: u32) -> (f64, f64) {
     // 相机坐标 p：p[0]=右、p[1]=上、p[2]=前（相机前方为正，p[2]>0 在视锥内）。
     // 透视投影：ndc = (f/aspect)*x/z, f*y/z；z 用相机前方距离（正值）。
     let z = p[2].max(1e-9);
     let x_ndc = (f / aspect) * p[0] / z;
     let y_ndc = f * p[1] / z;
-    ((x_ndc + 1.0) / 2.0 * width as f64, ((1.0 - y_ndc) / 2.0) * height as f64)
+    (
+        (x_ndc + 1.0) / 2.0 * width as f64,
+        ((1.0 - y_ndc) / 2.0) * height as f64,
+    )
 }
 
 fn rasterize_triangle(
@@ -372,7 +369,8 @@ fn draw_line(img: &mut image::RgbaImage, a: [i64; 2], b: [i64; 2], color: [u8; 3
         let x = (a[0] as f64 + t * dx as f64).round() as i64;
         let y = (a[1] as f64 + t * dy as f64).round() as i64;
         if x >= 0 && x < w && y >= 0 && y < h {
-            *img.get_pixel_mut(x as u32, y as u32) = image::Rgba([color[0], color[1], color[2], 255]);
+            *img.get_pixel_mut(x as u32, y as u32) =
+                image::Rgba([color[0], color[1], color[2], 255]);
         }
     }
 }

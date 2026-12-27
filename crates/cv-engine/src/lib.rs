@@ -103,7 +103,9 @@ pub fn check_engine(manifest: &EngineManifest, info: &EngineInfo) -> Result<(), 
     Ok(())
 }
 
-pub use mesh_render::{fit_camera as mesh_fit_camera, run_mesh_render, MeshCamera, MeshRenderMode, MeshRenderOptions};
+pub use mesh_render::{
+    fit_camera as mesh_fit_camera, run_mesh_render, MeshCamera, MeshRenderMode, MeshRenderOptions,
+};
 
 /// 侧车调用失败的类型。
 #[derive(Debug, Clone, PartialEq, Eq)]

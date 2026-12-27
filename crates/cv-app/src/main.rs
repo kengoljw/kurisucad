@@ -3220,8 +3220,9 @@ impl eframe::App for CadviewApp {
                                     }
                                 }
                             }
-                        });
                         // 已调整图层摘要：列出存在颜色/线型/线宽覆盖的图层。
+                        // 摘要与预设区并入图层列表滚动区：否则列表长时这部分被挤到
+                        // 面板底部，溢出到下方 28px 的布局栏上，与布局标签重叠。
                         ui.separator();
                         let adjusted_summary: Vec<(String, String)> =
                             if let Some(doc) = self.tabs.get(active_idx) {
@@ -3359,6 +3360,7 @@ impl eframe::App for CadviewApp {
                                     }
                                 });
                         }
+                        });
                     }
                 });
             if !collapsed {
@@ -6166,16 +6168,17 @@ fn render_mesh_tab(
                           oy: f32| {
         let pa = view3d::transform_vec4(world_mat, prim.positions[a]);
         let pb = view3d::transform_vec4(world_mat, prim.positions[b]);
-        let pa_s = doc.mesh_camera.world_to_screen_any(pa, [vp_w as f64, vp_h as f64])?;
-        let pb_s = doc.mesh_camera.world_to_screen_any(pb, [vp_w as f64, vp_h as f64])?;
+        let pa_s = doc
+            .mesh_camera
+            .world_to_screen_any(pa, [vp_w as f64, vp_h as f64])?;
+        let pb_s = doc
+            .mesh_camera
+            .world_to_screen_any(pb, [vp_w as f64, vp_h as f64])?;
         let (ax, ay) = (pa_s[0] + ox, pa_s[1] + oy);
         let (bx, by) = (pb_s[0] + ox, pb_s[1] + oy);
         let (cx, cy, ex, ey) = view3d::clip_segment_2d(ax, ay, bx, by, vp_w, vp_h)?;
         painter.line_segment(
-            [
-                egui::Pos2::new(cx, cy),
-                egui::Pos2::new(ex, ey),
-            ],
+            [egui::Pos2::new(cx, cy), egui::Pos2::new(ex, ey)],
             egui::Stroke::new(1.0, stroke_color),
         );
         Some(())
@@ -6235,9 +6238,54 @@ fn render_mesh_tab(
                                         && b < prim.positions.len()
                                         && c < prim.positions.len()
                                     {
-                                        if draw_wire_line(painter, &world_mat, prim, a, b, stroke_color, vp[0] as f32, vp[1] as f32, origin.x, origin.y).is_some() { line_count += 1; }
-                                        if draw_wire_line(painter, &world_mat, prim, b, c, stroke_color, vp[0] as f32, vp[1] as f32, origin.x, origin.y).is_some() { line_count += 1; }
-                                        if draw_wire_line(painter, &world_mat, prim, c, a, stroke_color, vp[0] as f32, vp[1] as f32, origin.x, origin.y).is_some() { line_count += 1; }
+                                        if draw_wire_line(
+                                            painter,
+                                            &world_mat,
+                                            prim,
+                                            a,
+                                            b,
+                                            stroke_color,
+                                            vp[0] as f32,
+                                            vp[1] as f32,
+                                            origin.x,
+                                            origin.y,
+                                        )
+                                        .is_some()
+                                        {
+                                            line_count += 1;
+                                        }
+                                        if draw_wire_line(
+                                            painter,
+                                            &world_mat,
+                                            prim,
+                                            b,
+                                            c,
+                                            stroke_color,
+                                            vp[0] as f32,
+                                            vp[1] as f32,
+                                            origin.x,
+                                            origin.y,
+                                        )
+                                        .is_some()
+                                        {
+                                            line_count += 1;
+                                        }
+                                        if draw_wire_line(
+                                            painter,
+                                            &world_mat,
+                                            prim,
+                                            c,
+                                            a,
+                                            stroke_color,
+                                            vp[0] as f32,
+                                            vp[1] as f32,
+                                            origin.x,
+                                            origin.y,
+                                        )
+                                        .is_some()
+                                        {
+                                            line_count += 1;
+                                        }
                                     }
                                     i += 3;
                                 }
@@ -6262,7 +6310,22 @@ fn render_mesh_tab(
                                 let a = idxs[i] as usize;
                                 let b = idxs[i + 1] as usize;
                                 if a < prim.positions.len() && b < prim.positions.len() {
-                                    if draw_wire_line(painter, &world_mat, prim, a, b, stroke_color, vp[0] as f32, vp[1] as f32, origin.x, origin.y).is_some() { line_count += 1; }
+                                    if draw_wire_line(
+                                        painter,
+                                        &world_mat,
+                                        prim,
+                                        a,
+                                        b,
+                                        stroke_color,
+                                        vp[0] as f32,
+                                        vp[1] as f32,
+                                        origin.x,
+                                        origin.y,
+                                    )
+                                    .is_some()
+                                    {
+                                        line_count += 1;
+                                    }
                                 }
                                 i += 2;
                             }

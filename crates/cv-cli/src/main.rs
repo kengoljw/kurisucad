@@ -258,8 +258,7 @@ fn main() {
                 .unwrap_or_default();
             let is_mesh = matches!(ext.as_str(), "gltf" | "glb" | "obj" | "stl" | "ply");
             if is_mesh {
-                let mode: cv_engine::MeshRenderMode =
-                    mesh_mode.parse().unwrap_or_default();
+                let mode: cv_engine::MeshRenderMode = mesh_mode.parse().unwrap_or_default();
                 let opts = cv_engine::MeshRenderOptions {
                     width,
                     mode,

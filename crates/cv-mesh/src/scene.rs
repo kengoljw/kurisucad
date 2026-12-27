@@ -268,10 +268,10 @@ pub fn multiply_mat4(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
     let mut o = [0.0; 16];
     for col in 0..4 {
         for row in 0..4 {
-            o[col * 4 + row] = a[0 * 4 + row] * b[col * 4 + 0]
-                + a[1 * 4 + row] * b[col * 4 + 1]
-                + a[2 * 4 + row] * b[col * 4 + 2]
-                + a[3 * 4 + row] * b[col * 4 + 3];
+            o[col * 4 + row] = a[row] * b[col * 4]
+                + a[4 + row] * b[col * 4 + 1]
+                + a[8 + row] * b[col * 4 + 2]
+                + a[12 + row] * b[col * 4 + 3];
         }
     }
     o
