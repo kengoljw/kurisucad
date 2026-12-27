@@ -88,6 +88,17 @@ func collectLayouts(doc *cad.Document) []layoutInfo {
 	internalObjs := doc.InternalObjects()
 	var layouts []layoutInfo
 	seenPaperBlock := map[uint64]bool{}
+	// 顶层图纸空间实体（entmode=1, owner=0 → PspaceSpace）句柄集合：某些
+	// AutoCAD 布局把图纸空间内容存于顶层（而非块内），此时布局块为空，但
+	// LAYOUT 对象的 handle 列表直接引用这些实体，需据此把内容划归布局。
+	psHandles := map[uint64]bool{}
+	for _, e := range doc.PspaceSpace {
+		if ec, ok := e.(entity.EntityCommon); ok {
+			if h := ec.Common().Handle; h != 0 {
+				psHandles[h] = true
+			}
+		}
+	}
 	for _, obj := range internalObjs {
 		if obj == nil {
 			continue
@@ -114,9 +125,19 @@ func collectLayouts(doc *cad.Document) []layoutInfo {
 			order = int(v)
 		}
 		seenPaperBlock[blkHandle] = true
+		ents := doc.Blocks[blkHandle]
+		// 块为空但 LAYOUT 引用了顶层图纸空间实体 → 内容划归该布局
+		if len(ents) == 0 && len(psHandles) > 0 {
+			for _, hh := range obj.Handles {
+				if psHandles[hh] {
+					ents = doc.PspaceSpace
+					break
+				}
+			}
+		}
 		layouts = append(layouts, layoutInfo{
 			name: fixText(lname), order: order, block: blkHandle,
-			ents: doc.Blocks[blkHandle],
+			ents: ents,
 		})
 	}
 	// 兜底：没有 LAYOUT 对象引用的 *Paper_Space 块头（DXF 常见）。
