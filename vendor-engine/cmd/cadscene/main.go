@@ -82,6 +82,38 @@ type layoutInfo struct {
 	ents  []any
 }
 
+// isPaperSpaceViewport 判定视口是否为布局自身的「活动视口」：它的
+// ViewCtr 与 Center 同为图纸空间坐标（相等），ViewSize 等于自身 Height
+// （即 1:1 缩放），表示的是图纸空间本身而非模型空间视图。AutoCAD 不为
+// 它绘制模型视口边框；若当作普通视口渲染，会画出一个覆盖整张图纸的
+// 巨大边框，并把模型内容整体错投进去。真实模型视口的 ViewCtr 位于模型
+// 空间（量级与 Center 相差甚远），ViewSize 也远大于 Height。
+func isPaperSpaceViewport(vp *entity.EntViewport) bool {
+	if vp.Height <= 0 || vp.ViewSize <= 0 {
+		return false
+	}
+	scale := vp.ViewSize / vp.Height
+	if scale < 0.999 || scale > 1.001 {
+		return false
+	}
+	tol := 1e-3 * math.Max(1.0, math.Max(math.Abs(vp.Height), math.Abs(vp.Width)))
+	return math.Abs(vp.ViewCtr.X-vp.Center.X) <= tol &&
+		math.Abs(vp.ViewCtr.Y-vp.Center.Y) <= tol
+}
+
+// filterLayoutEnts 剔除布局的「活动视口」（见 isPaperSpaceViewport），
+// 其余图纸空间实体原样保留。
+func filterLayoutEnts(ents []any) []any {
+	out := make([]any, 0, len(ents))
+	for _, e := range ents {
+		if vp, ok := e.(*entity.EntViewport); ok && isPaperSpaceViewport(vp) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
 // collectLayouts 收集全部图纸空间布局（含空布局，便于界面始终显示
 // 模型/布局页签；内容在布局视图中按视口/图元绘制）。
 func collectLayouts(doc *cad.Document) []layoutInfo {
@@ -137,7 +169,7 @@ func collectLayouts(doc *cad.Document) []layoutInfo {
 		}
 		layouts = append(layouts, layoutInfo{
 			name: fixText(lname), order: order, block: blkHandle,
-			ents: ents,
+			ents: filterLayoutEnts(ents),
 		})
 	}
 	// 兜底：没有 LAYOUT 对象引用的 *Paper_Space 块头（DXF 常见）。
@@ -160,7 +192,7 @@ func collectLayouts(doc *cad.Document) []layoutInfo {
 	for i, h := range fallbackBlocks {
 		layouts = append(layouts, layoutInfo{
 			name: fmt.Sprintf("布局 %d", i+1), order: 100 + i, block: h,
-			ents: doc.Blocks[h],
+			ents: filterLayoutEnts(doc.Blocks[h]),
 		})
 	}
 	// pre-R13 的图纸空间实体单独存档在 PspaceSpace（跳过纯结构标记）。
@@ -187,7 +219,7 @@ func collectLayouts(doc *cad.Document) []layoutInfo {
 			}
 		}
 		if len(layouts) == 0 || !hasLayoutContent {
-			layouts = append(layouts, layoutInfo{name: "图纸空间", order: 1000, ents: doc.PspaceSpace})
+			layouts = append(layouts, layoutInfo{name: "图纸空间", order: 1000, ents: filterLayoutEnts(doc.PspaceSpace)})
 		}
 	}
 	sort.Slice(layouts, func(i, j int) bool {
@@ -538,7 +570,7 @@ func buildLayoutDoc(doc *cad.Document, li layoutInfo) *cad.Document {
 			continue
 		}
 		if vp, ok := ent.(*entity.EntViewport); ok {
-			if vp.Width > 0 && vp.Height > 0 {
+			if vp.Width > 0 && vp.Height > 0 && !isPaperSpaceViewport(vp) {
 				viewports = append(viewports, vp)
 			}
 			continue
