@@ -775,7 +775,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "cv-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cv-core",
  "cv-engine",
@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "cv-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "cv-core",
@@ -810,7 +810,7 @@ dependencies = [
 
 [[package]]
 name = "cv-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "cv-engine"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cv-core",
  "cv-mesh",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "cv-flatten"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cv-core",
  "cv-render",
@@ -838,14 +838,14 @@ dependencies = [
 
 [[package]]
 name = "cv-measure"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cv-core",
 ]
 
 [[package]]
 name = "cv-mesh"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "cv-core",
@@ -860,14 +860,14 @@ dependencies = [
 
 [[package]]
 name = "cv-render"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cv-core",
 ]
 
 [[package]]
 name = "cv-scene"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cv-core",
  "serde",
@@ -876,14 +876,14 @@ dependencies = [
 
 [[package]]
 name = "cv-search"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cv-core",
 ]
 
 [[package]]
 name = "cv-skp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cv-core",
  "openskp",

@@ -19,10 +19,11 @@
 
 ## 功能一览
 
-- **打开就能看**：DWG R9–R2018+（AC1004–AC1032）与 DXF（ASCII / 二进制）直接打开；线、弧、多段线（含凸度）、圆、椭圆、样条、文字、块引用、属性、实体与**图案填充**按图层颜色绘制；模型空间与图纸空间布局、多标签页。
+- **打开就能看**：DWG R9–R2018+（AC1004–AC1032）与 DXF（ASCII / 二进制）直接打开；线、弧、多段线（含凸度）、圆、椭圆、样条、文字、块引用、属性、实体与**图案填充**按图层颜色绘制；模型空间与图纸空间布局、多标签页。SketchUp `.skp` 与三维网格（glTF / OBJ / STL / PLY）也直接打开。
 - **量得准**：距离、连续长度、面积周长、三点角度、三点半径直径、文字标注；光标 10 像素内自动吸附端点 / 中点 / 最近点并画方框标记，橡皮筋虚线实时跟随，标注留在画布上。
 - **找得到**：`Ctrl+F` 查找图内文字并高亮跳转（`n/m` 计数）；左侧图层面板支持开关、独显、灰显标亮、按层改色；右侧信息面板列出版本、单位、实体统计与跳过原因。
-- **导得出**：当前视图或框选窗口导出 PNG / PDF（预设 A0–A4 图幅与标准比例尺），整图 PNG / SVG / PDF，按图框拆多页带书签的 PDF。
+- **看得广**：SketchUp `.skp` 转二维线稿（顶 / 前 / 侧 / 轴测四种投影，菜单随时切换，沿用主界面同一套缩放平移与图层面板）；三维网格 `.gltf` / `.glb` / `.obj` / `.stl` / `.ply` 走独立 3D 线框查看器，轨道相机转着看，线框 / 点云 / 线框加点可切。
+- **导得出**：当前视图或框选窗口导出 PNG / PDF（预设 A0–A4 图幅与标准比例尺），整图 PNG / SVG / PDF，按图框拆多页带书签的 PDF——图纸空间（布局）里的 A3 / A4 / A2 图框也能拆，首页附整图全览，书签取标题栏图号与图名。
 - **跑得动**：绿色版两个 exe，不写注册表、不要管理员、不联网、不自动更新；只读 U 盘 / 只读目录也能跑；单实例，重复打开图纸交给已开的窗口。
 
 ## 截图
@@ -43,7 +44,7 @@
 
 | 操作 | 方式 |
 | --- | --- |
-| 打开图纸 | `Ctrl+O`（可多选）/ 拖入文件 / 命令行参数 |
+| 打开图纸 | `Ctrl+O`（可多选）/ 拖入文件 / 命令行参数（DWG / DXF / SKP / GLTF / GLB / OBJ / STL / PLY） |
 | 平移 | 中键拖动 / 空格+左键 / 右键拖动 / 方向键 / `H` 手型 |
 | 缩放 | 滚轮（以光标为中心）/ `+` `-` / 左键拖框放大 |
 | 适应全图 | 双击画布 / `F` / `Home` |
@@ -60,13 +61,15 @@
 | --- | --- |
 | DWG R9–R2018+（AC1004–AC1032；2018 年后未再换格式，2019–2027+ 同格式） | 支持，模型空间与布局 |
 | DXF ASCII / 二进制 | 支持 |
+| SketchUp `.skp`（VFF，常见 SketchUp 2017–2025） | 支持，转二维线稿（顶 / 前 / 侧 / 轴测四种投影） |
+| 三维网格 `.gltf` / `.glb` / `.obj` / `.stl` / `.ply` | 支持，3D 线框查看器（轨道相机，线框 / 点云） |
 | 天正 TCH / 浩辰等第三方自定义对象 | 带代理图形时按只读预览显示，否则提示导出 T3 / DXF（见 [docs/tianzheng-haochen.md](docs/tianzheng-haochen.md)） |
 | 加密或损坏图纸 | 给出明确失败文案，不显示空窗口 |
-| DWF / DGN / RVT / SKP、三维格式（STEP / STL / GLB） | 不支持 |
+| DWF / DGN / RVT、Rhino `.3dm`、B-rep / 参数化 CAD（STEP / IGES / IFC） | 暂不支持，分阶段推进（见 [docs/ROADMAP.md](docs/ROADMAP.md)） |
 
 ## 下载
 
-前往 [Releases](https://github.com/kengoljw/kurisucad/releases/latest) 下载 `cadview-v0.4.0-win64.zip`，解压到任意目录，双击 `cadview.exe`。发布包只有两个可执行文件（`cadview.exe` 约 6.1 MB + `gocad.exe` 约 5.4 MB），zip 约 5.2 MB；不需要安装，Windows 10 / 11（64 位）即可。
+前往 [Releases](https://github.com/kengoljw/kurisucad/releases/latest) 下载 `cadview-v0.5.0-win64.zip`，解压到任意目录，双击 `cadview.exe`。发布包只有两个可执行文件（`cadview.exe` 约 7.6 MB + `gocad.exe` 约 5.4 MB），zip 约 5.8 MB；不需要安装，Windows 10 / 11（64 位）即可。
 
 ## 从源码构建
 
@@ -80,11 +83,11 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o .
 # 主程序（release，静态 CRT）
 cargo build --release -p cv-app --bin cadview
 
-# 一键打包到 dist\cadview-v0.4.0-win64.zip（含冒烟验证与体积门禁）
+# 一键打包到 dist\cadview-v0.5.0-win64.zip（含冒烟验证与体积门禁）
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
-仓库结构：`crates/` 下 9 个 Rust crate（`cv-core` 数据模型、`cv-scene` NDJSON 解析、`cv-engine` 侧车调度、`cv-render` 几何离散、`cv-flatten` 展平、`cv-measure` 测量、`cv-search` 查找、`cv-app` 界面、`cv-cli` 无界面验证），`vendor-engine/` 是 go-cad 子树加 `cmd/cadscene`，`packaging/` 是使用说明、第三方声明和文件关联脚本。
+仓库结构：`crates/` 下 11 个 Rust crate（`cv-core` 数据模型、`cv-scene` NDJSON 解析、`cv-engine` 侧车调度、`cv-render` 几何离散、`cv-flatten` 展平、`cv-measure` 测量、`cv-search` 查找、`cv-skp` SketchUp 线稿、`cv-mesh` 三维网格、`cv-app` 界面、`cv-cli` 无界面验证），`vendor-engine/` 是 go-cad 子树加 `cmd/cadscene`，`packaging/` 是使用说明、第三方声明和文件关联脚本。
 
 DWG/DXF 解码没有重写，用的是 Apache-2.0 的 [unitedrhino/go-cad](https://github.com/unitedrhino/go-cad)，锁定在 commit `37ad047`，`engine.json` 记录锁定的 commit 和 schema，启动时校验。侧车协议写死：参数直接 argv、路径只收绝对路径、stdout 只放数据、错误走 stderr 一行一个 JSON、退出码 `0/2/3/4/5/6` 分别对应成功 / 参数错 / 不支持 / 解析失败 / 空图 / 写盘失败。铁律是**不许静默空图**：`cv-cli verify` 把每张图分类成 `ok / empty_silent / empty / parse_failed / unsupported / timeout / engine_missing` 并输出 JSON 报告——内置 57 张 go-cad testdata 全部 `ok`，另有多组真实项目样本与社区样本的验证记录（见 [`docs/P1-verify-20261221.json`](docs/P1-verify-20261221.json)、[`docs/community-samples-verify-20261222.json`](docs/community-samples-verify-20261222.json)、[`docs/haochen-test/`](docs/haochen-test/)）。
 

@@ -15,6 +15,7 @@ cadview 第三方组件声明
    - serde / serde_json（MIT OR Apache-2.0）
    - clap（MIT OR Apache-2.0）
    - tracing（MIT）
+   - openskp（MIT；SketchUp .skp 解析，仅用于二维线稿提取）
 
 3. 图标
    - 界面矢量图标路径取自 Tabler Icons（MIT）、Lucide（ISC）、Phosphor Icons（MIT），
