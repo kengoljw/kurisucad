@@ -46,6 +46,7 @@ pub(crate) enum Cmd {
     ExportSvg,
     ExportPdf,
     ExportSheetsPdf,
+    ExportAnnotationsCsv,
     About,
     /// SketchUp 线稿投影方式（Top/Front/Side/Isometric）。
     SkpProjection(kurisucad_skp::Projection),
@@ -293,6 +294,15 @@ pub(crate) fn export_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
         st.has_scene && !st.loading && !st.exporting,
     ) {
         cmd = Some(Cmd::ExportViewPdf);
+    }
+    if mi(
+        ui,
+        "csv",
+        "导出标注 CSV…",
+        false,
+        st.has_annotations,
+    ) {
+        cmd = Some(Cmd::ExportAnnotationsCsv);
     }
     ui.separator();
     if mi(
@@ -677,7 +687,10 @@ impl CadviewApp {
                     doc.annotations.clear();
                     doc.measure_text.clear();
                     doc.measure_pts.clear();
-                    doc.status = String::from("已清除全部标注");
+                    doc.status = match crate::persist_annotations(doc) {
+                        Ok(()) => String::from("已清除全部标注"),
+                        Err(e) => format!("已清除全部标注（保存失败：{e}）"),
+                    };
                 }
             }
             Cmd::HideSelectedLayer => {
@@ -882,6 +895,7 @@ impl CadviewApp {
             Cmd::ExportSvg => self.start_export("svg", false, ctx),
             Cmd::ExportPdf => self.start_export("pdf", false, ctx),
             Cmd::ExportSheetsPdf => self.start_export("pdf", true, ctx),
+            Cmd::ExportAnnotationsCsv => self.start_annotations_csv_export(ctx),
             Cmd::About => {
                 self.about_open = !self.about_open;
                 if self.about_open && self.engine_info.is_none() {

@@ -555,6 +555,8 @@ struct CadviewApp {
     view_png_dialog_rx: Option<Receiver<ViewPngPick>>,
     view_pdf_dialog_rx: Option<Receiver<ViewPdfPick>>,
     view_png_save_rx: Option<Receiver<(u64, Result<PathBuf, String>)>>,
+    /// 标注 CSV 导出：后台保存对话框 + 写文件的结果（None=用户取消）。
+    csv_export_rx: Option<Receiver<Option<(u64, Result<PathBuf, String>)>>>,
     instance_rx: Option<Receiver<String>>,
     recent: Vec<String>,
 
@@ -626,6 +628,7 @@ impl CadviewApp {
             view_png_dialog_rx: None,
             view_pdf_dialog_rx: None,
             view_png_save_rx: None,
+            csv_export_rx: None,
             instance_rx,
             recent,
             first_frame_logged: false,
@@ -945,6 +948,47 @@ impl CadviewApp {
                 path: out.clone(),
                 res,
             });
+            ctx.request_repaint();
+        });
+    }
+
+    /// 导出当前标签页的标注为 CSV（UTF-8 BOM）：保存对话框在后台线程弹出，选好路径即写盘。
+    pub(crate) fn start_annotations_csv_export(&mut self, ctx: &egui::Context) {
+        if self.csv_export_rx.is_some() {
+            return;
+        }
+        let Some(tab) = self.active() else {
+            return;
+        };
+        if tab.annotations.is_empty() {
+            return;
+        }
+        let tab_id = tab.id;
+        let default_name = match &tab.file {
+            Some(f) => format!(
+                "{}-标注.csv",
+                f.file_stem()
+                    .map(|x| x.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "drawing".into())
+            ),
+            None => "标注.csv".to_string(),
+        };
+        let csv = markup::annotations_csv(&tab.annotations);
+        let (tx, rx) = channel();
+        self.csv_export_rx = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let msg = rfd::FileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("CSV", &["csv"])
+                .save_file()
+                .map(|out| {
+                    let res = std::fs::write(&out, csv.as_bytes())
+                        .map(|_| out.clone())
+                        .map_err(|e| format!("写入 {} 失败：{e}", out.display()));
+                    (tab_id, res)
+                });
+            let _ = tx.send(msg);
             ctx.request_repaint();
         });
     }
@@ -1524,6 +1568,29 @@ impl CadviewApp {
                 }
             }
         }
+        if let Some(rx) = &self.csv_export_rx {
+            if let Ok(msg) = rx.try_recv() {
+                self.csv_export_rx = None;
+                if let Some((tab_id, res)) = msg {
+                    let i = self.tab_index_by_id(tab_id);
+                    match res {
+                        Ok(path) => {
+                            if let Some(i) = i {
+                                self.tabs[i].status = format!("已导出标注 {}", path.display());
+                            }
+                            self.rt.log(&format!("导出标注成功 {}", path.display()));
+                        }
+                        Err(e) => {
+                            if let Some(i) = i {
+                                self.tabs[i].status = String::from("导出标注失败");
+                                self.tabs[i].error = Some(e.clone());
+                            }
+                            self.rt.log(&format!("导出标注失败：{e}"));
+                        }
+                    }
+                }
+            }
+        }
         if let Some(rx) = &self.view_png_dialog_rx {
             if let Ok(pick) = rx.try_recv() {
                 self.view_png_dialog_rx = None;
@@ -1666,7 +1733,18 @@ impl CadviewApp {
                     tab.selected = Vec::new();
                     tab.pick_hover = None;
                     tab.pick_menu = None;
-                    tab.annotations.clear();
+                    let mut loaded_annotations = 0usize;
+                    let mut annotation_load_err: Option<String> = None;
+                    match markup::load_annotations(&loaded_path) {
+                        Ok(v) => {
+                            loaded_annotations = v.len();
+                            tab.annotations = v;
+                        }
+                        Err(e) => {
+                            tab.annotations.clear();
+                            annotation_load_err = Some(e);
+                        }
+                    }
                     tab.measure_text.clear();
                     tab.note_at = None;
                     tab.note_input.clear();
@@ -1718,7 +1796,14 @@ impl CadviewApp {
                     {
                         st.push_str(&format!(" · {label}"));
                     }
-                    tab.status = st;
+                    if loaded_annotations > 0 {
+                        st.push_str(&format!(" · 已恢复 {loaded_annotations} 条标注"));
+                    }
+                    tab.status = if let Some(e) = &annotation_load_err {
+                        format!("{e}（标注未载入）")
+                    } else {
+                        st
+                    };
                     if truncated > 0 || bad_inserts > 0 || limited {
                         self.rt.log(&format!(
                             "展平提示：截断块引用 {truncated}，无效块句柄 {bad_inserts}，触发展平上限 {limited}"
@@ -5265,7 +5350,10 @@ impl eframe::App for CadviewApp {
                                 label_at: at,
                             });
                             doc.measure_text = format!("标注：{txt}");
-                            doc.status = format!("已添加文字标注：{txt}");
+                            doc.status = match persist_annotations(doc) {
+                                Ok(()) => format!("已添加文字标注：{txt}"),
+                                Err(e) => format!("已添加文字标注（保存失败：{e}）"),
+                            };
                         }
                         doc.note_input.clear();
                     } else {
@@ -6441,12 +6529,23 @@ fn apply_pick(doc: &mut TabState, res: Option<(Option<markup::Selection>, Option
     }
 }
 
+/// 把标注落盘到图纸同目录的 `<stem>.kurisu.json`（没有图纸路径时仅留在内存）。
+fn persist_annotations(doc: &TabState) -> Result<(), String> {
+    let Some(path) = doc.file.as_ref() else {
+        return Ok(());
+    };
+    markup::save_annotations(path, &doc.annotations)
+}
+
 fn commit_measurement(doc: &mut TabState, kind: u8) {
     match markup::make_measurement(kind, &doc.measure_pts) {
         Some(ann) => {
             doc.measure_text = ann.text.replace('\n', "  ");
             doc.annotations.push(ann);
-            doc.status = String::from("已添加标注");
+            doc.status = match persist_annotations(doc) {
+                Ok(()) => String::from("已添加标注"),
+                Err(e) => format!("已添加标注（保存失败：{e}）"),
+            };
         }
         None if kind == 4 && doc.measure_pts.len() >= 3 => {
             doc.measure_text = String::from("三点共线，无法确定圆");

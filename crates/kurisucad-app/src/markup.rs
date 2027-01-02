@@ -30,7 +30,8 @@ impl Selection {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AnnotationKind {
     Distance,
     Polyline,
@@ -40,12 +41,103 @@ pub enum AnnotationKind {
     Text,
 }
 
-#[derive(Clone, Debug)]
+impl AnnotationKind {
+    /// 中文类型名：CSV 导出与界面提示共用。
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            AnnotationKind::Distance => "距离",
+            AnnotationKind::Polyline => "折线长度",
+            AnnotationKind::Area => "面积/周长",
+            AnnotationKind::Angle => "角度",
+            AnnotationKind::Radius { .. } => "半径/直径",
+            AnnotationKind::Text => "文字",
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Annotation {
     pub kind: AnnotationKind,
     pub pts: Vec<[f64; 2]>,
     pub text: String,
     pub label_at: [f64; 2],
+}
+
+/// 标注侧车文件路径：与图纸同目录的 `<stem>.kurisu.json`（与 kurisupdf 同约定）。
+pub fn sidecar_path(doc_path: &std::path::Path) -> std::path::PathBuf {
+    doc_path.with_extension("kurisu.json")
+}
+
+/// 已落盘的标注文件结构（带版本号，便于以后兼容扩展）。
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AnnotationFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    annotations: Vec<Annotation>,
+}
+
+/// 读取侧车标注；文件不存在视为空，JSON 损坏返回错误（不静默覆盖旧文件）。
+pub fn load_annotations(doc_path: &std::path::Path) -> Result<Vec<Annotation>, String> {
+    let sidecar = sidecar_path(doc_path);
+    let text = match std::fs::read_to_string(&sidecar) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("读取 {} 失败：{e}", sidecar.display())),
+    };
+    let file: AnnotationFile =
+        serde_json::from_str(&text).map_err(|e| format!("解析 {} 失败：{e}", sidecar.display()))?;
+    Ok(file.annotations)
+}
+
+/// 写回侧车标注（先写临时文件再改名，避免写一半损坏旧文件）。
+pub fn save_annotations(
+    doc_path: &std::path::Path,
+    annotations: &[Annotation],
+) -> Result<(), String> {
+    let sidecar = sidecar_path(doc_path);
+    let file = AnnotationFile {
+        version: 1,
+        annotations: annotations.to_vec(),
+    };
+    let text = serde_json::to_string_pretty(&file).map_err(|e| format!("序列化标注失败：{e}"))?;
+    let tmp = sidecar.with_extension("kurisu.json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("写入 {} 失败：{e}", tmp.display()))?;
+    std::fs::rename(&tmp, &sidecar).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("写入 {} 失败：{e}", sidecar.display())
+    })
+}
+
+fn csv_escape(field: &str) -> String {
+    if field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r') {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+/// 标注导出为 CSV 文本（带 UTF-8 BOM，Excel 直接打开不乱码）。
+pub fn annotations_csv(annotations: &[Annotation]) -> String {
+    let mut out = String::from("\u{feff}");
+    out.push_str("类型,标注X,标注Y,坐标点,测量值/文字\n");
+    for ann in annotations {
+        let pts = ann
+            .pts
+            .iter()
+            .map(|p| format!("{:.3},{:.3}", p[0], p[1]))
+            .collect::<Vec<_>>()
+            .join("; ");
+        out.push_str(&format!(
+            "{},{:.3},{:.3},{},{}\n",
+            csv_escape(ann.kind.type_name()),
+            ann.label_at[0],
+            ann.label_at[1],
+            csv_escape(&pts),
+            csv_escape(&ann.text),
+        ));
+    }
+    out
 }
 
 /// 测量提交（距离/折线长/面积/角度/半径）：生成永久标注记录。
@@ -1291,5 +1383,48 @@ mod tests {
             out[3] = out[3].max(w[1]);
         }
         out
+    }
+
+    #[test]
+    fn annotations_sidecar_roundtrip_and_csv() {
+        let dir = std::env::temp_dir().join(format!("kurisucad_sidecar_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dwg = dir.join("plan.dwg");
+        assert_eq!(sidecar_path(&dwg), dir.join("plan.kurisu.json"));
+        // 没有侧车文件时返回空，不报错。
+        assert!(load_annotations(&dwg).unwrap().is_empty());
+
+        let anns = vec![
+            make_measurement(1, &[[0.0, 0.0], [30.0, 40.0]]).unwrap(),
+            make_measurement(4, &[[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]]).unwrap(),
+            Annotation {
+                kind: AnnotationKind::Text,
+                pts: vec![[5.0, 6.0]],
+                text: "此处待深化, 复核\"标高\"".into(),
+                label_at: [5.0, 6.0],
+            },
+        ];
+        save_annotations(&dwg, &anns).unwrap();
+        let got = load_annotations(&dwg).unwrap();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0].text, anns[0].text);
+        assert_eq!(got[0].pts, anns[0].pts);
+        assert!(matches!(got[1].kind, AnnotationKind::Radius { radius, .. } if (radius - 50f64.sqrt()).abs() < 1e-9));
+        assert_eq!(got[2].text, anns[2].text);
+        assert_eq!(got[2].label_at, [5.0, 6.0]);
+
+        // CSV：带 UTF-8 BOM，含坐标与测量值，逗号/引号字段正确转义。
+        let csv = annotations_csv(&anns);
+        assert!(csv.starts_with('\u{feff}'));
+        assert!(csv.contains("距离"));
+        assert!(csv.contains("30.000,40.000"));
+        assert!(csv.contains("\"此处待深化, 复核\"\"标高\"\"\""));
+
+        // 损坏的侧车文件要报错而不是静默当成空。
+        std::fs::write(sidecar_path(&dwg), "{ not json").unwrap();
+        assert!(load_annotations(&dwg).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
