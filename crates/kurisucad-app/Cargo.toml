@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 kurisucad-core = { path = "../kurisucad-core" }
+kurisu-ui = { path = "../../kurisu-ui" }
 kurisucad-scene = { path = "../kurisucad-scene" }
 kurisucad-engine = { path = "../kurisucad-engine" }
 kurisucad-render = { path = "../kurisucad-render" }

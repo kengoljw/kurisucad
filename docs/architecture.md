@@ -67,7 +67,7 @@ cargo build --release -p kurisucad-cli --bin kurisucli
 一键打包到 `dist\kurisucad-v*-win64.zip`（含冒烟验证与体积门禁）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\package.ps1
+pwsh -NoProfile -File scripts\package.ps1
 ```
 
 `package.ps1` 的流程：构建侧车 → 构建主程序 → 构建验证 CLI → 组装 `dist\kurisucad\` → 注入 `engine.json` 的 SHA-256 → 写 `kurisucli verify` 报告 → `kurisucli verify arc_2004.dwg` 冒烟 → 体积门禁（解压后 ≤35 MB / zip ≤20 MB）→ 打 zip。

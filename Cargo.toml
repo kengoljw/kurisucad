@@ -26,6 +26,15 @@ serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 
+[profile.dev]
+# 开发期：0 级优化（dev 默认）+ 精简调试信息 + 增量编译。
+# 实测 opt-level=1 全量编译拖慢 2.8x，dev 用 0 级更合适。
+# 调试需要完整变量信息时，把 debug 改回 2。
+opt-level = 0
+debug = "line-tables-only"
+codegen-units = 256
+incremental = true
+
 [profile.release]
 opt-level = "s"
 lto = "thin"

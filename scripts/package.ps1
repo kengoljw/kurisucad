@@ -1,5 +1,5 @@
 ﻿# 打包 kurisucad 绿色版：构建 release + 侧车，组装 dist\kurisucad\ 并打 zip。
-# 用法：powershell -ExecutionPolicy Bypass -File scripts\package.ps1 [-SkipBuild]
+# 用法：pwsh -NoProfile -File scripts\package.ps1 [-SkipBuild]
 param([switch]$SkipBuild)
 
 $ErrorActionPreference = "Stop"

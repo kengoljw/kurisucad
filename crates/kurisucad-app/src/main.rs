@@ -12,9 +12,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[allow(dead_code)]
-mod icons;
+use kurisu_ui::icons;
 #[allow(dead_code)]
-mod icons_data;
+
 use kurisucad_flatten as flatten;
 mod bench;
 mod commands;
@@ -23,7 +23,7 @@ mod markup;
 mod pdf_export;
 mod runtime;
 mod tabs;
-mod theme;
+use kurisu_ui::theme;
 #[allow(dead_code)]
 mod titlebar;
 mod view3d;

@@ -7,5 +7,12 @@
 #      切勿在构建机上加 RUSTFLAGS="-C target-cpu=native"：那会引入构建机特有的
 #      指令（AVX2/AVX-512），在 T450 等老机上直接崩溃。
 
+[build]
+jobs = 8
+rustc-wrapper = "sccache"
+
+# 用 rust-lld 替代 MSVC link.exe（多线程链接，比默认快 2-5 倍）。
+# 需要组件：rustup component add llvm-tools-preview
 [target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
 rustflags = ["-C", "target-feature=+crt-static"]
