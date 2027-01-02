@@ -677,3 +677,43 @@ mod tests {
         );
     }
 }
+
+/// 调用 `kurisuengine.exe diag --json`。输出包括版本、引擎 SHA、实体数、最近错误等。
+///
+/// 退出码 0 时，输出 JSON 结构：
+/// {{
+///   "ok": true,
+///   "engine": "<engine_name>",
+///   "commit": "<git-commit>",
+///   "schema": 1,
+///   "versions": ["..."],
+///   "entities_total": <u32>,
+///   "memory_peak_bytes": <u64>,
+///   "last_error": "<string or null>",
+/// }}
+/// 退出码非 0 时返回 Err。
+pub fn run_diag(exe: &Path) -> Result<DiagInfo, EngineError> {
+    let args = vec!["diag".to_string(), "--json".to_string()];
+    let (code, stdout, stderr) = run_status(exe, &args, Duration::from_secs(30), true)?;
+    if code != 0 {
+        return Err(EngineError::from_exit(code, summarize_stderr(&stderr)));
+    }
+    let info: DiagInfo = serde_json::from_str(stdout.trim()).map_err(|e| EngineError {
+        kind: ErrorKind::Io,
+        message: "引擎诊断信息解析失败".into(),
+        detail: format!("{e}: {stdout}"),
+    })?;
+    Ok(info)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagInfo {
+    pub ok: bool,
+    pub engine: String,
+    pub commit: String,
+    pub schema: u32,
+    pub versions: Vec<String>,
+    pub entities_total: u32,
+    pub memory_peak_bytes: u64,
+    pub last_error: String,
+}

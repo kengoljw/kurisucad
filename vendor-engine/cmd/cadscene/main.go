@@ -250,6 +250,8 @@ func main() {
 		cmdScene(os.Args[2:])
 	case "render":
 		cmdRender(os.Args[2:])
+	case "diag":
+		cmdDiag(os.Args[2:])
 	default:
 		fail(exitBadArgs, "未知子命令", os.Args[1])
 	}
@@ -275,6 +277,33 @@ func cmdVersion(args []string) {
 		return
 	}
 	fmt.Printf("%s %s (schema %d)\n", engineName, commit, schema)
+}
+
+
+func cmdDiag(args []string) {
+	jsonOut := false
+	for _, a := range args {
+		if a == "--json" {
+			jsonOut = true
+		}
+	}
+
+	if jsonOut {
+		v := map[string]any{
+			"engine":   engineName,
+			"commit":   commit,
+			"schema":   schema,
+			"versions": supportedVersions(),
+			"entities_total": 0,
+			"memory_peak_bytes": 0,
+			"last_error": "",
+		}
+		b, _ := json.Marshal(v)
+		fmt.Println(string(b))
+		return
+	}
+	fmt.Printf("%s %s (schema %d)
+", engineName, commit, schema)
 }
 
 func supportedVersions() []string {

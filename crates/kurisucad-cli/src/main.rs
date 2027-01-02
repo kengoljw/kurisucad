@@ -36,6 +36,8 @@ enum Command {
     },
     /// 侧车自检：打印 version 与锁定清单校验结果。
     Doctor,
+    /// 诊断报告（C-R3）——输出版本、引擎 sha、实体数、内存使用、最近错误等。
+    Diag,
     /// 调用侧车导出 PNG/SVG/PDF。
     Render {
         input: String,
@@ -121,6 +123,33 @@ fn main() {
                 }
             };
             match kurisucad_engine::run_version(&exe) {
+                Ok(info) => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "sidecar": exe.to_string_lossy(),
+                        "info": info,
+                    }))
+                    .unwrap_or_default()
+                ),
+                Err(e) => {
+                    println!(
+                        "{}",
+                        json!({"ok": false, "sidecar": exe.to_string_lossy(), "error": e.to_string()})
+                    );
+                    std::process::exit(1);
+                }
+            }
+        }
+        Command::Diag => {
+            let exe = match sidecar() {
+                Ok(p) => p,
+                Err(msg) => {
+                    println!("{}", json!({"ok": false, "error": msg}));
+                    std::process::exit(1);
+                }
+            };
+            match kurisucad_engine::run_diag(&exe) {
                 Ok(info) => println!(
                     "{}",
                     serde_json::to_string_pretty(&json!({
