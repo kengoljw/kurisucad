@@ -16,6 +16,7 @@ mod icons;
 #[allow(dead_code)]
 mod icons_data;
 use kurisucad_flatten as flatten;
+mod bench;
 mod commands;
 mod instance;
 mod markup;
@@ -52,13 +53,21 @@ fn main() -> eframe::Result<()> {
         .map(PathBuf::from);
 
     // 单实例：已有窗口就把文件路径转交过去并退出，否则本进程建管道监听。
+    // 自动验收模式（KURISU_BENCH）独占运行，不参与单实例转交。
+    let bench_mode = std::env::var("KURISU_BENCH")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
     let forward = initial_file
         .as_ref()
         .map(|p| p.to_string_lossy().to_string());
-    let (instance_rx, forwarded) = match instance::acquire(forward.as_deref()) {
-        instance::Outcome::Forwarded => (None, true),
-        instance::Outcome::Server(rx) => (Some(rx), false),
-        instance::Outcome::Unavailable => (None, false),
+    let (instance_rx, forwarded) = if bench_mode {
+        (None, false)
+    } else {
+        match instance::acquire(forward.as_deref()) {
+            instance::Outcome::Forwarded => (None, true),
+            instance::Outcome::Server(rx) => (Some(rx), false),
+            instance::Outcome::Unavailable => (None, false),
+        }
     };
     if forwarded {
         return Ok(());
@@ -89,14 +98,20 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             let cjk_ok = setup_fonts(&cc.egui_ctx);
-            Ok(Box::new(CadviewApp::new(
+            let mut app = CadviewApp::new(
                 rt,
                 cfg,
                 initial_file,
                 instance_rx,
                 cc.egui_ctx.clone(),
                 cjk_ok,
-            )))
+            );
+            if let Ok(out) = std::env::var("KURISU_BENCH") {
+                if !out.trim().is_empty() {
+                    app.bench = Some(bench::BenchState::from_env(PathBuf::from(out.trim())));
+                }
+            }
+            Ok(Box::new(app))
         }),
     );
     instance::cleanup_token();
@@ -596,6 +611,8 @@ struct CadviewApp {
     recent: Vec<String>,
 
     first_frame_logged: bool,
+    /// 大图不冻结自动验收（KURISU_BENCH），正常运行为 None。
+    bench: Option<bench::BenchState>,
     win_size: (f32, f32),
     last_size_save: std::time::Instant,
     about_open: bool,
@@ -667,6 +684,7 @@ impl CadviewApp {
             instance_rx,
             recent,
             first_frame_logged: false,
+            bench: None,
             win_size: (cfg.width, cfg.height),
             last_size_save: std::time::Instant::now(),
             about_open: false,
@@ -702,6 +720,9 @@ impl CadviewApp {
     }
 
     fn save_cfg(&mut self) {
+        if self.bench.is_some() {
+            return;
+        }
         let cfg = runtime::Config {
             dark: self.dark,
             show_layers: self.show_layers,
@@ -2124,6 +2145,20 @@ fn load_scene(
     if is_skp_file(path) {
         return load_skp_scene(path, skp_projection.unwrap_or_default());
     }
+    // 场景 NDJSON（测试样本/自动验收夹具）：直接解析，不走侧车。
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("ndjson"))
+        .unwrap_or(false)
+    {
+        let file = std::fs::File::open(path).map_err(|e| format!("读取场景失败：{e}"))?;
+        let scene = kurisucad_scene::parse_scene_reader(std::io::BufReader::new(file))
+            .map_err(|e| format!("场景格式错误：{e}"))?;
+        let flat = flatten::flatten(&scene);
+        let main_sheet = pick_main_sheet(&scene, &flat);
+        return Ok((scene, flat, main_sheet));
+    }
     let exe = kurisucad_engine::locate_sidecar().ok_or_else(|| {
         "找不到侧车 kurisuengine.exe（请放在主程序同目录，或设置环境变量 KURISUCAD_ENGINE）"
             .to_string()
@@ -2294,6 +2329,11 @@ fn vsep(ui: &mut egui::Ui) {
 
 impl eframe::App for CadviewApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let bench_start = self.bench.as_ref().map(|_| std::time::Instant::now());
+        if let Some(mut b) = self.bench.take() {
+            b.begin_frame(self);
+            self.bench = Some(b);
+        }
         let ctx = ui.ctx().clone();
         if let Some(f) = ctx.input(|i| i.viewport().fullscreen) {
             self.fullscreen = f;
@@ -5543,6 +5583,12 @@ impl eframe::App for CadviewApp {
                 });
             if !open || close_btn || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.about_open = false;
+            }
+        }
+        if let Some(start) = bench_start {
+            if let Some(mut b) = self.bench.take() {
+                b.end_frame(self, &ctx, start);
+                self.bench = Some(b);
             }
         }
     }

@@ -37,6 +37,15 @@ jobs:
       run: powershell -ExecutionPolicy Bypass -File scripts/package.ps1
     - name: kurisucli 验证样本
       run: ./target/release/kurisucli.exe verify vendor-engine/testdata/arc_2004.dwg --timeout 60
+    - name: 大图不冻结自动验收（C-R1）
+      run: powershell -ExecutionPolicy Bypass -File scripts/large_drawing_gate.ps1 -MaxFirstMs 2000 -MaxDragMs 16
+    - name: 上传大图验收报告
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: kurisucad-large-drawing-bench
+        path: target/bench-large.json
+        if-no-files-found: ignore
     - name: 上传构建产物
       uses: actions/upload-artifact@v4
       with:
