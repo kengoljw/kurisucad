@@ -29,6 +29,8 @@ pub(crate) enum Cmd {
     MeasureRadius,
     TextNote,
     ClearAnnotations,
+    Undo,
+    Redo,
     HideSelectedLayer,
     IsolateSelectedLayer,
     HighlightSelectedLayer,
@@ -73,6 +75,8 @@ pub(crate) struct MenuState {
     pub selected_layer: Option<u16>,
     pub gray_mode: bool,
     pub has_annotations: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
     pub in_layout: bool,
     /// 当前标签页是否为 SketchUp .skp（决定是否显示投影切换菜单）。
     pub is_skp: bool,
@@ -245,6 +249,18 @@ pub(crate) fn tools_menu_ui(ui: &mut egui::Ui, st: &MenuState) -> Option<Cmd> {
         st.has_scene,
     ) {
         cmd = Some(Cmd::TextNote);
+    }
+    if mi(ui, "undo", "撤销标注编辑  Ctrl+Z", false, st.can_undo) {
+        cmd = Some(Cmd::Undo);
+    }
+    if mi(ui, "redo", "重做标注编辑  Ctrl+Y", false, st.can_redo) {
+        cmd = Some(Cmd::Redo);
+    }
+    if mi(ui, "undo", "撤销标注编辑  Ctrl+Z", false, st.can_undo) {
+        cmd = Some(Cmd::Undo);
+    }
+    if mi(ui, "redo", "重做标注编辑  Ctrl+Y", false, st.can_redo) {
+        cmd = Some(Cmd::Redo);
     }
     if mi(ui, "clear", "清除全部标注", false, st.has_annotations) {
         cmd = Some(Cmd::ClearAnnotations);
@@ -564,6 +580,8 @@ impl CadviewApp {
             selected_layer: tab.and_then(|t| t.selected.first().map(|s| s.layer)),
             gray_mode: tab.map_or(false, |t| t.gray_mode),
             has_annotations: tab.map_or(false, |t| !t.annotations.is_empty()),
+            can_undo: tab.map_or(false, |t| !t.undo_stack.is_empty()),
+            can_redo: tab.map_or(false, |t| !t.redo_stack.is_empty()),
             in_layout: tab.map_or(false, |t| t.layout.is_some()),
             is_skp: tab.map_or(false, |t| {
                 t.file
@@ -684,6 +702,7 @@ impl CadviewApp {
             Cmd::TextNote => self.set_measure_tool(6),
             Cmd::ClearAnnotations => {
                 if let Some(doc) = self.active_mut() {
+                    doc.record_annotations_undo();
                     doc.annotations.clear();
                     doc.measure_text.clear();
                     doc.measure_pts.clear();
@@ -691,6 +710,30 @@ impl CadviewApp {
                         Ok(()) => String::from("已清除全部标注"),
                         Err(e) => format!("已清除全部标注（保存失败：{e}）"),
                     };
+                }
+            }
+            Cmd::Undo => {
+                if let Some(doc) = self.active_mut() {
+                    if doc.undo_annotations() {
+                        doc.measure_text.clear();
+                        let n = doc.annotations.len();
+                        doc.status = match crate::persist_annotations(doc) {
+                            Ok(()) => format!("已撤销标注编辑（现有 {n} 条标注）"),
+                            Err(e) => format!("已撤销标注编辑（保存失败：{e}）"),
+                        };
+                    }
+                }
+            }
+            Cmd::Redo => {
+                if let Some(doc) = self.active_mut() {
+                    if doc.redo_annotations() {
+                        doc.measure_text.clear();
+                        let n = doc.annotations.len();
+                        doc.status = match crate::persist_annotations(doc) {
+                            Ok(()) => format!("已重做标注编辑（现有 {n} 条标注）"),
+                            Err(e) => format!("已重做标注编辑（保存失败：{e}）"),
+                        };
+                    }
                 }
             }
             Cmd::HideSelectedLayer => {

@@ -425,6 +425,9 @@ struct TabState {
     pick_menu: Option<PickMenu>,
     /// 已提交并保留在画布上的测量/文字标注。
     annotations: Vec<markup::Annotation>,
+    /// 标注撤销/重做栈：每项为一次编辑前的完整标注快照。
+    undo_stack: Vec<Vec<markup::Annotation>>,
+    redo_stack: Vec<Vec<markup::Annotation>>,
     /// 最近一次测量结果文本（状态栏显示）。
     measure_text: String,
     /// 手型平移工具（H 键切换）
@@ -473,7 +476,37 @@ struct TabState {
     mesh_needs_fit: bool,
 }
 
+/// 标注撤销栈上限：超过就丢掉最旧快照。
+const ANNOTATION_UNDO_LIMIT: usize = 100;
+
 impl TabState {
+    /// 修改标注之前调用：记录当前快照并清空重做栈。
+    fn record_annotations_undo(&mut self) {
+        self.undo_stack.push(self.annotations.clone());
+        if self.undo_stack.len() > ANNOTATION_UNDO_LIMIT {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    fn undo_annotations(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.redo_stack
+            .push(std::mem::replace(&mut self.annotations, prev));
+        true
+    }
+
+    fn redo_annotations(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        self.undo_stack
+            .push(std::mem::replace(&mut self.annotations, next));
+        true
+    }
+
     fn new(id: u64) -> Self {
         TabState {
             id,
@@ -493,6 +526,8 @@ impl TabState {
             pick_hover: None,
             pick_menu: None,
             annotations: Vec::new(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
             measure_text: String::new(),
             hand_tool: false,
             measure_kind: 0,
@@ -1745,6 +1780,8 @@ impl CadviewApp {
                             annotation_load_err = Some(e);
                         }
                     }
+                    tab.undo_stack.clear();
+                    tab.redo_stack.clear();
                     tab.measure_text.clear();
                     tab.note_at = None;
                     tab.note_input.clear();
@@ -2345,6 +2382,12 @@ impl eframe::App for CadviewApp {
                 if cmd_mod && i.key_pressed(egui::Key::F) {
                     key_cmds.push(Cmd::FocusSearch);
                 }
+                if cmd_mod && i.key_pressed(egui::Key::Z) {
+                    key_cmds.push(if shift { Cmd::Redo } else { Cmd::Undo });
+                }
+                if cmd_mod && i.key_pressed(egui::Key::Y) {
+                    key_cmds.push(Cmd::Redo);
+                }
                 if i.key_pressed(egui::Key::F1) {
                     key_cmds.push(Cmd::About);
                 }
@@ -2663,6 +2706,30 @@ impl eframe::App for CadviewApp {
                     .clicked()
                     {
                         pending_cmd = Some(Cmd::TextNote);
+                    }
+                    if icons::button(
+                        ui,
+                        "undo",
+                        "撤销标注编辑  (Ctrl+Z)",
+                        st.can_undo,
+                        false,
+                        ICON_BTN,
+                    )
+                    .clicked()
+                    {
+                        pending_cmd = Some(Cmd::Undo);
+                    }
+                    if icons::button(
+                        ui,
+                        "redo",
+                        "重做标注编辑  (Ctrl+Y)",
+                        st.can_redo,
+                        false,
+                        ICON_BTN,
+                    )
+                    .clicked()
+                    {
+                        pending_cmd = Some(Cmd::Redo);
                     }
                     if icons::button(
                         ui,
@@ -5343,6 +5410,7 @@ impl eframe::App for CadviewApp {
                     let txt = doc.note_input.trim().to_string();
                     if !txt.is_empty() {
                         if let Some(at) = doc.note_at.take() {
+                            doc.record_annotations_undo();
                             doc.annotations.push(markup::Annotation {
                                 kind: markup::AnnotationKind::Text,
                                 pts: vec![at],
@@ -5499,6 +5567,32 @@ fn focus_on_text(view: &mut View, t: &kurisucad_core::Text) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn annotation_undo_redo_restores_snapshots() {
+        let mut doc = super::TabState::new(1);
+        let a = super::markup::make_measurement(1, &[[0.0, 0.0], [3.0, 4.0]]).unwrap();
+        doc.record_annotations_undo();
+        doc.annotations.push(a.clone());
+        doc.record_annotations_undo();
+        doc.annotations.clear();
+        assert!(doc.annotations.is_empty());
+        assert!(doc.undo_annotations());
+        assert_eq!(doc.annotations.len(), 1);
+        assert_eq!(doc.annotations[0].text, a.text);
+        assert!(doc.undo_annotations());
+        assert!(doc.annotations.is_empty());
+        assert!(!doc.undo_annotations());
+        assert!(doc.redo_annotations());
+        assert_eq!(doc.annotations.len(), 1);
+        assert!(doc.redo_annotations());
+        assert!(doc.annotations.is_empty());
+        assert!(!doc.redo_annotations());
+        // 新编辑会清空重做栈。
+        doc.record_annotations_undo();
+        doc.annotations.push(a);
+        assert!(doc.redo_stack.is_empty());
+    }
+
     use super::*;
 
     #[test]
@@ -6541,6 +6635,7 @@ fn commit_measurement(doc: &mut TabState, kind: u8) {
     match markup::make_measurement(kind, &doc.measure_pts) {
         Some(ann) => {
             doc.measure_text = ann.text.replace('\n', "  ");
+            doc.record_annotations_undo();
             doc.annotations.push(ann);
             doc.status = match persist_annotations(doc) {
                 Ok(()) => String::from("已添加标注"),
