@@ -1,20 +1,7 @@
-name: CI
-
-on:
-  push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
-
-jobs:
-  windows:
-    name: Windows 构建与回归
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: pwsh
-    steps:
+- uses: actions/checkout@v4
     - uses: actions/checkout@v4
+      with:
+        path: kurisu-ui
     - uses: actions/setup-go@v5
       with:
         go-version: '1.27'
